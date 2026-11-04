@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Pad, TotalPad } from "@/components/pad";
+import { Pad, TotalPad, keepFocus } from "@/components/pad";
 import { Bone } from "@/components/skeleton";
 import { Sheet } from "@/components/ui";
 import { CallerButton } from "@/components/caller-settings";
@@ -296,7 +296,7 @@ export function Play({ game, scope = OWN_GAMES }: { game: ActiveGame; scope?: Pl
 
   return (
     <main className="locked safe-top safe-bottom fixed inset-0 flex flex-col gap-3 px-3 sm:px-4">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3" onPointerDown={keepFocus}>
         <div className="flex shrink-0 items-center">
           <button
             type="button"

@@ -9,12 +9,12 @@ const NUMBERS = Array.from({ length: 20 }, (_, i) => i + 1);
  * Pads work like taps: a key never keeps focus, so Enter or Space can't press it again
  * behind the player's back. Keyboard entry goes through the window listeners instead.
  */
-const keepFocus = (e: React.PointerEvent) => e.preventDefault();
+export const keepFocus = (e: React.PointerEvent) => e.preventDefault();
 
-/** Scoring shortcuts stand aside for any other control with focus, and while a dialog is open over the pad. */
+/** Scoring keys reach the pad wherever focus is, even on a button. They only stand aside for text entry and open dialogs. */
 function notForPad(e: KeyboardEvent) {
   const t = e.target;
-  if (t instanceof Element && t.closest("input, textarea, select, button, a, [contenteditable], dialog")) return true;
+  if (t instanceof Element && t.closest("input, textarea, select, [contenteditable], dialog")) return true;
   return document.querySelector("dialog[open]") !== null;
 }
 
@@ -241,8 +241,11 @@ export function TotalPad({
         if (!typed) onUndo();
       } else if (e.metaKey || e.ctrlKey || e.altKey) return;
       else if (/^[0-9]$/.test(e.key)) press(e.key);
-      else if (e.key === "Enter") submit();
-      else if (e.key === "Backspace") {
+      else if (e.key === "Enter") {
+        // With nothing typed, Enter still belongs to a control reached with Tab.
+        if (!typed && e.target instanceof Element && e.target.closest("button, a")) return;
+        submit();
+      } else if (e.key === "Backspace") {
         if (typed) setTyped((t) => t.slice(0, -1));
         else onUndo();
       } else return;
