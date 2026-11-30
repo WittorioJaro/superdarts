@@ -208,6 +208,8 @@ export async function undoRoomDart(roomId: string, gameId: string, seq: number):
     requireRoom(last && last.seq === seq, "conflict");
     requireRoom(last.playerId === me.id, "You can only undo your own last dart.");
     await tx.delete(roomDarts).where(and(eq(roomDarts.roomId, roomId), eq(roomDarts.gameId, gameId), eq(roomDarts.seq, seq)));
+    // The undone dart no longer marks the game as active, so the Online list would otherwise date it from an older one.
+    await touch(tx, roomId);
     return { ok: true };
   });
 }
