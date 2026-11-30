@@ -1,8 +1,10 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, ne, not, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { games, players, roomDarts, roomPlayers, rooms } from "@/db/schema";
+import type { Dart } from "./darts/board";
 import type { GameTransaction } from "./persist-game";
+import { listCutoff, listedStatus } from "./room-list";
 import type { RoomSettings, RoomSnapshot, RoomSummary } from "./rooms-types";
 
 export function settingsOf(room: typeof rooms.$inferSelect): RoomSettings {
@@ -35,14 +37,49 @@ export async function getRoomByCode(code: string): Promise<{ snapshot: RoomSnaps
   return snapshot ? { snapshot } : null;
 }
 
-export async function myRooms(meId: string): Promise<RoomSummary[]> {
-  const mine = await db.select({ room: rooms }).from(rooms).innerJoin(roomPlayers, eq(roomPlayers.roomId, rooms.id))
-    .where(and(eq(roomPlayers.playerId, meId), ne(rooms.status, "closed"))).orderBy(desc(rooms.updatedAt)).limit(10);
-  if (!mine.length) return [];
+/** Enough to find the 10 rooms worth listing past any abandoned ones, which cost darts to check. */
+const LIST_CANDIDATES = 50;
+const LISTED = 10;
+
+/** The rooms worth going back to: open lobbies, games on, and finished games. Abandoned rooms drop off. */
+export async function myRooms(meId: string, now = new Date()): Promise<RoomSummary[]> {
+  const lastActiveAt = sql`greatest(${rooms.updatedAt}, (select max(${roomDarts.createdAt}) from ${roomDarts}
+    where ${roomDarts.roomId} = ${rooms.id} and ${roomDarts.gameId} = ${rooms.gameId}))`.mapWith(rooms.updatedAt);
+  const saved = sql`exists (select 1 from ${games} where ${games.id} = ${rooms.gameId})`.mapWith(Boolean);
+  const candidates = await db.select({ room: rooms, lastActiveAt, saved }).from(rooms)
+    .innerJoin(roomPlayers, eq(roomPlayers.roomId, rooms.id))
+    .where(and(eq(roomPlayers.playerId, meId), ne(rooms.status, "closed"),
+      // Old rooms only matter if they might hold a finished game that was never saved.
+      or(sql`${lastActiveAt} > ${listCutoff(now).toISOString()}::timestamptz`, and(eq(rooms.status, "playing"), not(saved)))))
+    .orderBy(desc(lastActiveAt)).limit(LIST_CANDIDATES);
+  if (!candidates.length) return [];
+  const ids = candidates.map(({ room }) => room.id);
+  const [counts, unsaved] = await Promise.all([
+    db.select({ roomId: roomPlayers.roomId, n: count() }).from(roomPlayers).where(inArray(roomPlayers.roomId, ids)).groupBy(roomPlayers.roomId),
+    gameDarts(candidates.filter((c) => c.room.status === "playing" && !c.saved).map(({ room }) => room)),
+  ]);
+  const listed = candidates.flatMap(({ room, lastActiveAt, saved }) => {
+    const status = listedStatus({ status: room.status, settings: settingsOf(room), lastActiveAt,
+      playerCount: counts.find((c) => c.roomId === room.id)?.n ?? 0,
+      game: room.gameId ? { saved, darts: unsaved.get(room.id) ?? null } : null }, now);
+    return status ? [{ room, status, lastActiveAt }] : [];
+  }).slice(0, LISTED);
+  if (!listed.length) return [];
   const members = await db.select({ roomId: roomPlayers.roomId, id: players.id, name: players.name, color: players.color, avatarUrl: players.avatarUrl })
     .from(roomPlayers).innerJoin(players, eq(players.id, roomPlayers.playerId))
-    .where(inArray(roomPlayers.roomId, mine.map(({ room }) => room.id))).orderBy(asc(roomPlayers.position));
-  return mine.map(({ room }) => ({ code: room.code, status: room.status, settings: settingsOf(room), hostId: room.hostId,
-    updatedAt: room.updatedAt.toISOString(), players: members.filter((p) => p.roomId === room.id)
+    .where(inArray(roomPlayers.roomId, listed.map(({ room }) => room.id))).orderBy(asc(roomPlayers.position));
+  return listed.map(({ room, status, lastActiveAt }) => ({ code: room.code, status, settings: settingsOf(room), hostId: room.hostId,
+    lastActiveAt: lastActiveAt.toISOString(), players: members.filter((p) => p.roomId === room.id)
       .map(({ id, name, color, avatarUrl }) => ({ id, name, color, avatarUrl })) }));
+}
+
+/** The current game's darts for each room, by room id. */
+async function gameDarts(list: (typeof rooms.$inferSelect)[]): Promise<Map<string, Dart[]>> {
+  const byRoom = new Map<string, Dart[]>(list.map((room) => [room.id, []]));
+  const current = list.flatMap((room) => room.gameId ? [and(eq(roomDarts.roomId, room.id), eq(roomDarts.gameId, room.gameId))] : []);
+  if (!current.length) return byRoom;
+  const rows = await db.select({ roomId: roomDarts.roomId, dart: roomDarts.dart }).from(roomDarts).where(or(...current))
+    .orderBy(asc(roomDarts.roomId), asc(roomDarts.seq));
+  for (const { roomId, dart } of rows) byRoom.get(roomId)?.push(dart);
+  return byRoom;
 }

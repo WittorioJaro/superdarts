@@ -9,9 +9,15 @@ import { useMe } from "@/components/me";
 import { Avatar } from "@/components/ui";
 import { gameDetail, gameTitle } from "@/lib/darts/labels";
 import { gameStore } from "@/lib/game-store";
-import type { RoomSettings, RoomSummary } from "@/lib/rooms-types";
+import type { RoomListStatus, RoomSettings, RoomSummary } from "@/lib/rooms-types";
 
 const CODE = /^[A-Z0-9]{4}$/;
+
+const BADGES: Record<RoomListStatus, { label: string; className: string }> = {
+  waiting: { label: "Waiting", className: "bg-felt text-dim" },
+  playing: { label: "Playing", className: "bg-treble/20 text-treble" },
+  finished: { label: "Finished", className: "bg-brass/20 text-brass" },
+};
 
 /** `rooms` streams in; the forms work before it arrives. */
 export function OnlineHome({ rooms }: { rooms: Promise<RoomSummary[]> }) {
@@ -150,9 +156,7 @@ function YourRooms({ rooms: pending }: { rooms: Promise<RoomSummary[]> }) {
                   <Avatar key={p.id} name={p.name} color={p.color} url={p.avatarUrl} size={32} />
                 ))}
               </span>
-              <span className={`rounded-full px-3 py-1 text-sm font-semibold ${r.status === "playing" ? "bg-treble/20 text-treble" : "bg-felt text-dim"}`}>
-                {r.status === "playing" ? "Playing" : "Waiting"}
-              </span>
+              <span className={`rounded-full px-3 py-1 text-sm font-semibold ${BADGES[r.status].className}`}>{BADGES[r.status].label}</span>
             </Link>
           </li>
         ))}
