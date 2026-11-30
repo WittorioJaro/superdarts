@@ -40,14 +40,18 @@ export interface RoomSnapshot {
   } | null;
 }
 
+/** How the Online page lists a room. `finished`: the current game is over, a rematch is still possible. */
+export type RoomListStatus = "waiting" | "playing" | "finished";
+
 /** Room list entry on the Online page. */
 export interface RoomSummary {
   code: string;
-  status: RoomStatus;
+  status: RoomListStatus;
   settings: RoomSettings;
   players: GamePlayer[];
   hostId: string;
-  updatedAt: string;
+  /** Latest room change or dart. */
+  lastActiveAt: string;
 }
 
 export type RoomActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
