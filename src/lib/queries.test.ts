@@ -78,13 +78,13 @@ describe("good darts from saved games", () => {
   const x01 = { startScore: 501, out: "double", legs: 1, sets: 1 };
   const twentyFiveOne = [{ s: 20, m: 1 }, { s: 5, m: 1 }, { s: 1, m: 1 }];
   const miss = [{ s: 0, m: 0 }, { s: 0, m: 0 }, { s: 0, m: 0 }];
-  // mode, config, darts, this player's seat, players in the game
+  // game id, mode, config, darts, this player's seat, players in the game
   const rows = [
-    ["x01", x01, [...twentyFiveOne, ...twentyFiveOne, ...miss, ...twentyFiveOne], 1, 2],
-    ["x01", x01, [...miss, { s: 0, m: 0, v: { total: 26, darts: 3, atDouble: 0 } }], 1, 2],
-    ["scoring", { rounds: 2 }, [...twentyFiveOne, ...twentyFiveOne], 0, 1],
-    ["cricket", { variant: "standard", legs: 1 }, [...twentyFiveOne], 0, 2],
-    ["retired-mode", {}, [...twentyFiveOne], 0, 1],
+    ["g1", "x01", x01, [...twentyFiveOne, ...twentyFiveOne, ...miss, ...twentyFiveOne], 1, 2],
+    ["g2", "x01", x01, [...miss, { s: 0, m: 0, v: { total: 26, darts: 3, atDouble: 0 } }], 1, 2],
+    ["g3", "scoring", { rounds: 2 }, [...twentyFiveOne, ...twentyFiveOne], 0, 1],
+    ["g4", "cricket", { variant: "standard", legs: 1 }, [...twentyFiveOne], 0, 2],
+    ["g5", "retired-mode", {}, [...twentyFiveOne], 0, 1],
   ];
 
   it("replays each saved game and credits only this player's seat", async () => {
@@ -106,5 +106,28 @@ describe("good darts from saved games", () => {
     expect(query).toContain('"games"."kind" =');
     expect(query).toContain('"games"."finished_at" >=');
     expect(mock.execute.mock.calls[0][1]).toEqual(expect.arrayContaining(["player", "match"]));
+  });
+  it("skips saved rows it can't replay and still counts the good ones", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mock.execute.mockResolvedValue({ rows: [
+      ["bad-target", "target", { dartsPerTarget: 3 }, [...twentyFiveOne], 0, 1],
+      ["bad-config", "x01", null, [...twentyFiveOne], 0, 1],
+      ["bad-darts-shape", "scoring", { rounds: 1 }, { s: 20, m: 1 }, 0, 1],
+      ["bad-dart", "scoring", { rounds: 1 }, [{ s: 21, m: 3 }, { s: 5, m: 1 }, { s: 1, m: 1 }], 0, 1],
+      ["bad-dart-fields", "scoring", { rounds: 1 }, [null, { s: 5, m: 1 }, { s: 1, m: 1 }], 0, 1],
+      ["bad-seat", "scoring", { rounds: 1 }, [...twentyFiveOne], 3, 1],
+      ["good", "scoring", { rounds: 1 }, [...twentyFiveOne], 0, 1],
+    ] });
+    expect(await goodDarts("player", "all", "all")).toBe(1);
+    expect(warn).toHaveBeenCalledTimes(6);
+    warn.mockRestore();
+  });
+
+  it("keeps older saved shapes: a 121 config from before its start setting, and darts without timestamps", async () => {
+    // The settings schema fills in the default start of 121, so 20, 5, 1 is a 26 with 95 left.
+    mock.execute.mockResolvedValue({ rows: [
+      ["old-121", "onetwentyone", { attempts: 10, darts: 9, onFail: "stay" }, [...twentyFiveOne], 0, 1],
+    ] });
+    expect(await goodDarts("player", "all", "all")).toBe(1);
   });
 });
