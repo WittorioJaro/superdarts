@@ -1,11 +1,14 @@
 import "server-only";
 import { cache } from "react";
+import { z } from "zod";
 import { and, asc, desc, eq, gte, inArray, isNull, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { darts, gamePlayers, games, players, turns, ratings, ratingChanges } from "@/db/schema";
 import { BOARD_ORDER, type Dart } from "@/lib/darts/board";
 import { type BotModel, levelModel } from "@/lib/darts/bot";
-import { replay, type AnyConfig, type ModeId } from "@/lib/darts/modes";
+import { isModeId, replay, type AnyConfig, type ModeId } from "@/lib/darts/modes";
+import { goodDartsByPlayer } from "@/lib/caller-calls";
+import { configSchemas, dartSchema } from "@/lib/darts/schemas";
 import { type StatTurn, scoringStats, cricketMpr } from "@/lib/darts/stats";
 
 /** Players with a Google account. Guests are one-off and only show up in the games they played. */
@@ -90,7 +93,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
     since ? gte(games.finishedAt, since) : undefined,
   );
 
-  const [turnRows, doubleRows, heat, matchRows, cricketGames] = await Promise.all([
+  const [turnRows, doubleRows, heat, matchRows, cricketGames, good] = await Promise.all([
     db
       .select({
         gameId: turns.gameId,
@@ -143,6 +146,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
       .where(and(eq(gamePlayers.playerId, playerId), gameFilter))
       .orderBy(asc(games.finishedAt)),
     cricketTurns(playerId, scope, range),
+    goodDarts(playerId, scope, range),
   ]);
 
   // Free throw has no finishing, so it only feeds the scoring numbers.
@@ -179,6 +183,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
   return {
     scoring,
     cricket: { mpr: cricketMpr(cricketVisits), games: cricketGames.length },
+    goodDarts: good,
     doubles,
     heat,
     averages,
@@ -591,3 +596,39 @@ const cricketTurns = cache(async (playerId: string, scope: StatsScope = "all", r
   return rows.map((g) => ({ at: g.at, turns: replay("cricket", g.config as import("./darts/modes/cricket").CricketConfig, g.players, g.darts as Dart[])
     .turns.filter((t) => t.player === g.position) }));
 });
+
+/**
+ * Good darts (the 26s the scorer celebrates) across every saved game in scope, in any mode. Each game's stored darts are
+ * its final history after any undo, so replaying them finds exactly the visits that stood, credited to this player's seat.
+ * Games still waiting on a device, or online rooms that were never saved, aren't in the database and don't count.
+ */
+export async function goodDarts(playerId: string, scope: StatsScope, range: StatsRange): Promise<number> {
+  const rows = await db.select({ id: games.id, mode: games.mode, config: games.config, darts: games.darts, position: gamePlayers.position,
+    players: sql<number>`(select count(*)::int from game_players cp where cp.game_id = ${games.id})` })
+    .from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
+    .where(and(eq(gamePlayers.playerId, playerId), scope === "all" ? undefined : eq(games.kind, scope), sinceRange(range)));
+  return rows.reduce((n, g) => n + seatGoodDarts(g), 0);
+}
+
+const storedDarts = z.array(dartSchema);
+
+/**
+ * One saved game's good darts for one seat. A row whose settings or darts don't hold up counts nothing rather than taking
+ * the whole profile down with it. Saves have always stored settings and darts as these schemas parsed them, and the schemas
+ * have only gained modes, defaults and visit totals since, so every row a real save wrote still passes.
+ */
+function seatGoodDarts(g: { id: string; mode: string; config: unknown; darts: unknown; position: number; players: number }): number {
+  if (!isModeId(g.mode)) return 0;
+  const config = configSchemas[g.mode].safeParse(g.config);
+  const darts = storedDarts.safeParse(g.darts);
+  if (!config.success || !darts.success || g.position >= g.players) {
+    console.warn(`Good darts: skipped game ${g.id}, its saved settings or darts can't be replayed`);
+    return 0;
+  }
+  try {
+    return goodDartsByPlayer(g.mode, config.data as never, g.players, darts.data)[g.position] ?? 0;
+  } catch (error) {
+    console.error(`Good darts: replaying game ${g.id} failed`, error);
+    return 0;
+  }
+}

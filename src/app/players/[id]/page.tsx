@@ -214,6 +214,7 @@ async function ProfileStats({
           <Num label="Darts in X01 and free throw" value={s.darts.toLocaleString("en-GB")} />
           <Num label="Darts per leg won" value={s.dartsPerLeg ? s.dartsPerLeg.toFixed(1) : "–"} />
           <Num label="Cricket marks per round" value={stats.cricket.mpr !== null ? stats.cricket.mpr.toFixed(2) : "–"} />
+          <Num label="Good darts (26s)" value={stats.goodDarts} />
         </dl>
       </Section>
 

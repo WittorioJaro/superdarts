@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allCalls, callsFor } from "./caller-calls";
+import { GOOD_DARTS, allCalls, callsFor, goodDartsByPlayer } from "./caller-calls";
 import { type Dart, MISS, visitTotal } from "./darts/board";
 import { type ConfigMap, type ModeId, replay } from "./darts/modes";
 import type { X01Config } from "./darts/modes/x01";
@@ -228,5 +228,83 @@ describe("existing clips", () => {
 
   it("guards impossible face-value totals", () => {
     expect(calls("scoring", { rounds: 1 }, [S(179), MISS, MISS])).toEqual([]);
+  });
+});
+
+describe("good darts stat", () => {
+  const x01Config: X01Config = { startScore: 501, out: "double", legs: 1, sets: 1 };
+  const good = (darts: Dart[], players = 2, config: Partial<X01Config> = {}) => goodDartsByPlayer("x01", { ...x01Config, ...config }, players, darts);
+
+  /** What the scorer does live: after every dart it may still take, the show goes on for whoever was throwing. */
+  function celebrated<M extends ModeId>(mode: M, config: ConfigMap[M], players: number, darts: Dart[]) {
+    const shows = Array<number>(players).fill(0);
+    for (let n = 1; n <= darts.length; n++) {
+      const before = replay(mode, config, players, darts.slice(0, n - 1));
+      if (before.finished) break;
+      if (darts[n - 1].v && mode !== "x01") continue;
+      if (callsFor(mode, replay(mode, config, players, darts.slice(0, n)), config).includes(GOOD_DARTS)) shows[before.current]++;
+    }
+    return shows;
+  }
+
+  it("counts each 26 once, when the visit closes, for the player who threw it", () => {
+    expect(good([S(20), S(5)])).toEqual([0, 0]);
+    expect(good([S(20), S(5), S(1)])).toEqual([1, 0]);
+    expect(good([S(20), S(5), S(1), D(13), MISS, MISS])).toEqual([1, 1]);
+    expect(good([T(20), T(20), T(20), visitTotal(26), visitTotal(26), S(20), S(5), S(1)])).toEqual([1, 2]);
+    expect(good([S(20), S(5), S(1), MISS, MISS, MISS, visitTotal(26)], 3)).toEqual([1, 0, 1]);
+  });
+
+  it("follows the caller: a 26 that busts or wins the leg is not good darts", () => {
+    expect(good([S(20), S(5), S(1)], 1, { startScore: 27 })).toEqual([0]);
+    expect(good([S(20), S(5)], 1, { startScore: 26, out: "single" })).toEqual([0]);
+    expect(good([visitTotal(26, { atDouble: 1 })], 1, { startScore: 26 })).toEqual([0]);
+    expect(good([S(20), S(5), S(1)], 1, { startScore: 126 })).toEqual([1]);
+  });
+
+  it("counts 26s in every mode the scorer celebrates them in", () => {
+    expect(goodDartsByPlayer("scoring", { rounds: 2 }, 1, [S(20), S(5), S(1), S(20), S(5), S(1)])).toEqual([2]);
+    expect(goodDartsByPlayer("cricket", { variant: "standard", legs: 1 }, 2, [MISS, MISS, MISS, S(20), S(5), S(1)])).toEqual([0, 1]);
+    expect(goodDartsByPlayer("bobs27", {}, 1, [D(13), MISS, MISS])).toEqual([1]);
+  });
+
+  it("ignores darts after the game ended and totals a drill would skip", () => {
+    expect(good([D(20), S(20), S(5), S(1)], 1, { startScore: 40 })).toEqual([0]);
+    expect(goodDartsByPlayer("scoring", { rounds: 1 }, 1, [visitTotal(26), S(20), S(5), S(1)])).toEqual([1]);
+  });
+
+  it("counts only the darts that stood, so an undone 26 is gone", () => {
+    const thrown = [S(20), S(5), S(1)];
+    const afterUndo = [S(20), S(5), S(20)];
+    expect(good(thrown)).toEqual([1, 0]);
+    expect(good(afterUndo)).toEqual([0, 0]);
+  });
+
+  it("reads older saved darts, without timestamps or visit totals, the same way", () => {
+    const stored = JSON.parse('[{"s":20,"m":1},{"s":5,"m":1},{"s":1,"m":1},{"s":13,"m":2},{"s":0,"m":0},{"s":0,"m":0}]') as Dart[];
+    expect(good(stored)).toEqual([1, 1]);
+    const stamped = stored.map((d, i) => ({ ...d, t: 1_700_000_000_000 + i }));
+    expect(good(stamped)).toEqual([1, 1]);
+  });
+
+  it("matches the live celebration dart for dart across long games", () => {
+    let seed = 7;
+    const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % n);
+    const pool: Dart[] = [S(20), S(5), S(1), D(13), T(20), S(19), MISS, D(20), D(16), S(25), visitTotal(26), visitTotal(60), visitTotal(26, { darts: 2 })];
+    let shows = 0;
+    for (let game = 0; game < 40; game++) {
+      const players = 1 + (game % 3);
+      const config: X01Config = { ...x01Config, startScore: game % 2 ? 101 : 301, legs: 1 + (game % 2), out: game % 4 === 3 ? "single" : "double" };
+      const darts = Array.from({ length: 90 }, () => pool[rand(pool.length)]);
+      const live = celebrated("x01", config, players, darts);
+      expect(goodDartsByPlayer("x01", config, players, darts)).toEqual(live);
+      shows += live.reduce((a, b) => a + b, 0);
+      const cricket: ConfigMap["cricket"] = { variant: "standard", legs: 1 };
+      const plain = darts.filter((d) => !d.v);
+      const liveCricket = celebrated("cricket", cricket, players, plain);
+      expect(goodDartsByPlayer("cricket", cricket, players, plain)).toEqual(liveCricket);
+      shows += liveCricket.reduce((a, b) => a + b, 0);
+    }
+    expect(shows).toBeGreaterThan(40);
   });
 });
