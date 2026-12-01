@@ -53,16 +53,30 @@ export const ENGINES: { [M in ModeId]: Engine<M> } = {
   shanghai: { init: P.shanghaiInit, apply: P.shanghaiApply, results: P.shanghaiResults },
 };
 
-/** Rebuild a game's state from its full dart history. Undo is just replaying one dart fewer. */
-export function replay<M extends ModeId>(mode: M, config: ConfigMap[M], players: number, darts: Dart[]): StateMap[M] {
+/**
+ * Rebuild a game's state from its full dart history. Undo is just replaying one dart fewer.
+ * `afterDart` sees the state after each dart the game took, exactly as it stood when that dart was thrown.
+ */
+export function replay<M extends ModeId>(
+  mode: M,
+  config: ConfigMap[M],
+  players: number,
+  darts: Dart[],
+  afterDart?: (state: StateMap[M]) => void,
+): StateMap[M] {
   const engine = ENGINES[mode] as Engine<M>;
   const state = engine.init(config, players);
   for (const d of darts) {
     if ((state as BaseState).finished) break;
     if (d.v && mode !== "x01") continue;
     engine.apply(state, d, config);
+    afterDart?.(state);
   }
   return state;
+}
+
+export function isModeId(mode: string): mode is ModeId {
+  return Object.hasOwn(ENGINES, mode);
 }
 
 export function results<M extends ModeId>(mode: M, state: StateMap[M], config: ConfigMap[M]): PlayerResult[] {

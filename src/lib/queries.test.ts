@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fatigue, ghostModel, practiceTargets, targetSpread } from "./queries";
+import { fatigue, ghostModel, goodDarts, practiceTargets, targetSpread } from "./queries";
 import { levelModel } from "./darts/bot";
 
 const mock = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -72,4 +72,39 @@ it("serializes sparse fatigue buckets in time order with a finite final bound", 
   expect(query).toContain('with "session_starts" as');
   expect(query).toContain('min("thrown_at")');
   expect(query).toContain('case when "turns"."bust" then 0');
+});
+
+describe("good darts from saved games", () => {
+  const x01 = { startScore: 501, out: "double", legs: 1, sets: 1 };
+  const twentyFiveOne = [{ s: 20, m: 1 }, { s: 5, m: 1 }, { s: 1, m: 1 }];
+  const miss = [{ s: 0, m: 0 }, { s: 0, m: 0 }, { s: 0, m: 0 }];
+  // mode, config, darts, this player's seat, players in the game
+  const rows = [
+    ["x01", x01, [...twentyFiveOne, ...twentyFiveOne, ...miss, ...twentyFiveOne], 1, 2],
+    ["x01", x01, [...miss, { s: 0, m: 0, v: { total: 26, darts: 3, atDouble: 0 } }], 1, 2],
+    ["scoring", { rounds: 2 }, [...twentyFiveOne, ...twentyFiveOne], 0, 1],
+    ["cricket", { variant: "standard", legs: 1 }, [...twentyFiveOne], 0, 2],
+    ["retired-mode", {}, [...twentyFiveOne], 0, 1],
+  ];
+
+  it("replays each saved game and credits only this player's seat", async () => {
+    mock.execute.mockResolvedValue({ rows });
+    // Seat 1 has two of the first game's three 26s (seat 0 threw the other) and the second game's visit total;
+    // seat 0 has two free-throw 26s and a cricket 26. The retired mode can't be replayed, so it adds nothing.
+    expect(await goodDarts("player", "all", "all")).toBe(6);
+    const query = mock.execute.mock.calls[0][0];
+    expect(query).toContain('from "game_players"');
+    expect(query).toContain('"games"."darts"');
+    expect(query).not.toContain('"games"."kind" =');
+    expect(query).not.toContain('"games"."finished_at" >=');
+  });
+
+  it("uses the profile's scope and range filters", async () => {
+    mock.execute.mockResolvedValue({ rows: [] });
+    expect(await goodDarts("player", "match", "30d")).toBe(0);
+    const query = mock.execute.mock.calls[0][0];
+    expect(query).toContain('"games"."kind" =');
+    expect(query).toContain('"games"."finished_at" >=');
+    expect(mock.execute.mock.calls[0][1]).toEqual(expect.arrayContaining(["player", "match"]));
+  });
 });

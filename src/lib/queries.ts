@@ -5,7 +5,8 @@ import { db } from "@/db";
 import { darts, gamePlayers, games, players, turns, ratings, ratingChanges } from "@/db/schema";
 import { BOARD_ORDER, type Dart } from "@/lib/darts/board";
 import { type BotModel, levelModel } from "@/lib/darts/bot";
-import { replay, type AnyConfig, type ModeId } from "@/lib/darts/modes";
+import { isModeId, replay, type AnyConfig, type ModeId } from "@/lib/darts/modes";
+import { goodDartsByPlayer } from "@/lib/caller-calls";
 import { type StatTurn, scoringStats, cricketMpr } from "@/lib/darts/stats";
 
 /** Players with a Google account. Guests are one-off and only show up in the games they played. */
@@ -90,7 +91,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
     since ? gte(games.finishedAt, since) : undefined,
   );
 
-  const [turnRows, doubleRows, heat, matchRows, cricketGames] = await Promise.all([
+  const [turnRows, doubleRows, heat, matchRows, cricketGames, good] = await Promise.all([
     db
       .select({
         gameId: turns.gameId,
@@ -143,6 +144,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
       .where(and(eq(gamePlayers.playerId, playerId), gameFilter))
       .orderBy(asc(games.finishedAt)),
     cricketTurns(playerId, scope, range),
+    goodDarts(playerId, scope, range),
   ]);
 
   // Free throw has no finishing, so it only feeds the scoring numbers.
@@ -179,6 +181,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
   return {
     scoring,
     cricket: { mpr: cricketMpr(cricketVisits), games: cricketGames.length },
+    goodDarts: good,
     doubles,
     heat,
     averages,
@@ -591,3 +594,17 @@ const cricketTurns = cache(async (playerId: string, scope: StatsScope = "all", r
   return rows.map((g) => ({ at: g.at, turns: replay("cricket", g.config as import("./darts/modes/cricket").CricketConfig, g.players, g.darts as Dart[])
     .turns.filter((t) => t.player === g.position) }));
 });
+
+/**
+ * Good darts (the 26s the scorer celebrates) across every saved game in scope, in any mode. Each game's stored darts are
+ * its final history after any undo, so replaying them finds exactly the visits that stood, credited to this player's seat.
+ * Games still waiting on a device, or online rooms that were never saved, aren't in the database and don't count.
+ */
+export async function goodDarts(playerId: string, scope: StatsScope, range: StatsRange): Promise<number> {
+  const rows = await db.select({ mode: games.mode, config: games.config, darts: games.darts, position: gamePlayers.position,
+    players: sql<number>`(select count(*)::int from game_players cp where cp.game_id = ${games.id})` })
+    .from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
+    .where(and(eq(gamePlayers.playerId, playerId), scope === "all" ? undefined : eq(games.kind, scope), sinceRange(range)));
+  return rows.reduce((n, g) => n + (isModeId(g.mode)
+    ? goodDartsByPlayer(g.mode, g.config as never, g.players, g.darts as Dart[])[g.position] ?? 0 : 0), 0);
+}
