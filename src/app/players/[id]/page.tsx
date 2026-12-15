@@ -90,6 +90,14 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
             <div className="flex flex-wrap gap-2">
               {admin && <ManagePlayers />}
               {admin && <Invites />}
+              {admin && (
+                <Link
+                  href="/settings/ml"
+                  className="flex h-11 items-center gap-2 rounded-xl bg-cabinet px-4 font-medium text-dim hover:bg-felt hover:text-chalk"
+                >
+                  Autoscoring
+                </Link>
+              )}
               <EditProfile name={player.name} color={player.color} />
               <CallerButton label="Sound" className="flex h-11 items-center gap-2 rounded-xl bg-cabinet px-4 font-medium text-dim hover:bg-felt hover:text-chalk" />
               <SignOut />
