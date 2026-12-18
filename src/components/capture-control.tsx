@@ -12,6 +12,8 @@ import {
   type ActiveCaptureSession,
   type SessionStatus,
   buildCaptureQrUrl,
+  drainVisitOutbox,
+  enqueueVisitOutbox,
   mlApi,
   saveActiveCaptureSession,
   useActiveCaptureSession,
@@ -58,16 +60,26 @@ export function useCaptureVisitSync(game: ActiveGame, state: AnyState, enabled: 
     }
 
     const synced = syncedTurnsRef.current;
+    let enqueued = false;
 
     // 1. Reconcile undos: any previously synced turn index >= closedCount was undone.
     for (const prevIdx of Array.from(synced.keys())) {
       if (prevIdx >= closedCount) {
         synced.delete(prevIdx);
-        void mlApi.deleteVisit(cfg, session.id, game.id, prevIdx).catch(() => {});
+        enqueueVisitOutbox({
+          kind: "delete",
+          sessionId: session.id,
+          gameId: game.id,
+          turnIndex: prevIdx,
+        });
+        enqueued = true;
       }
     }
 
-    // 2. Submit newly closed (or modified-after-undo) turns.
+    // 2. Submit newly closed (or modified-after-undo) human turns strictly in order.
+    // Even when `onlyMine` excludes another human player, we STILL submit their visit with
+    // `exclude_from_training: true` so the server consumes their physical camera capture in FIFO
+    // order instead of shifting your next label onto their darts.
     for (let i = 0; i < closedCount; i++) {
       const turn = state.turns[i];
       const fp = turnFingerprint(turn);
@@ -76,12 +88,15 @@ export function useCaptureVisitSync(game: ActiveGame, state: AnyState, enabled: 
 
       const player = game.players[turn.player] as GamePlayerWithBot | undefined;
       if (!player || player.bot) continue;
-      if (session.onlyMine && me && player.id !== me.id) continue;
 
+      // Fail safe when `onlyMine` is true and `me` hasn't loaded: exclude instead of silently labeling.
+      const excludeFromTraining = session.onlyMine && (!me || player.id !== me.id);
       const isTotalEntry = turn.darts.some((d) => Boolean(d.v));
       const darts = turn.darts.map((d) => ({ s: d.s, m: d.m }));
-      void mlApi
-        .submitVisit(cfg, session.id, {
+      enqueueVisitOutbox({
+        kind: "submit",
+        sessionId: session.id,
+        body: {
           game_id: game.id,
           turn_index: i,
           player_id: player.id,
@@ -89,10 +104,24 @@ export function useCaptureVisitSync(game: ActiveGame, state: AnyState, enabled: 
           is_bust: turn.bust,
           is_checkout: turn.checkout,
           is_total_entry: isTotalEntry,
-        })
-        .catch(() => {});
+          exclude_from_training: excludeFromTraining,
+        },
+      });
+      enqueued = true;
+    }
+
+    if (enqueued) {
+      void drainVisitOutbox(cfg);
     }
   }, [cfg, session, enabled, game.id, game.players, state.turns, closedCount, me]);
+
+  // Periodically retry any outbox items that hit a transient Wi-Fi/Tailscale blip.
+  useEffect(() => {
+    if (!enabled || !cfg.enabled || !session) return;
+    void drainVisitOutbox(cfg);
+    const id = window.setInterval(() => void drainVisitOutbox(cfg), 4000);
+    return () => window.clearInterval(id);
+  }, [cfg, session, enabled]);
 }
 
 /**

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -11,13 +12,34 @@ from typing import Any
 from .board import ALL_BEDS, bed_key
 from .db import Store
 
+_DISK_CACHE: dict[str, tuple[float, int]] = {}
+_DISK_CACHE_TTL_S = 60.0
+
+
+def _cached_dataset_bytes(data_root: Path) -> int:
+    key = str(data_root)
+    now = time.monotonic()
+    cached = _DISK_CACHE.get(key)
+    if cached and (now - cached[0]) < _DISK_CACHE_TTL_S:
+        return cached[1]
+    disk_bytes = 0
+    if data_root.exists():
+        for p in data_root.rglob("*"):
+            if p.is_file():
+                try:
+                    disk_bytes += p.stat().st_size
+                except OSError:
+                    pass
+    _DISK_CACHE[key] = (now, disk_bytes)
+    return disk_bytes
+
 
 def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any], active_model_id: str | None) -> dict[str, Any]:
     settings = store.get_settings()
     bed_target = int(settings.get("bed_target", 15))
     milestones = sorted(int(m) for m in settings.get("milestones", [25, 100, 250, 500, 1000, 2000]))
 
-    with store._connect() as conn:
+    with store._conn() as conn:
         sessions = conn.execute("SELECT * FROM sessions ORDER BY created_at DESC").fetchall()
         visits = conn.execute(
             """
@@ -26,7 +48,10 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
             FROM visits v
             LEFT JOIN captures c ON c.id = v.capture_id
             LEFT JOIN sessions s ON s.id = v.session_id
-            WHERE v.capture_id IS NOT NULL AND v.is_total_entry = 0
+            WHERE v.capture_id IS NOT NULL
+              AND v.is_total_entry = 0
+              AND v.excluded = 0
+              AND v.pairing_suspect = 0
             ORDER BY v.created_at DESC
             """
         ).fetchall()
@@ -35,6 +60,9 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
         )
         unpaired_caps = int(
             conn.execute("SELECT COUNT(*) AS n FROM captures WHERE status = 'ready'").fetchone()["n"]
+        )
+        suspect_visits = int(
+            conn.execute("SELECT COUNT(*) AS n FROM visits WHERE pairing_suspect = 1").fetchone()["n"]
         )
 
     bed_counts: Counter[tuple[int, int]] = Counter()
@@ -54,7 +82,6 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
         if v["is_checkout"]:
             checkout_visits += 1
 
-        # Stacked / crowded grouping: 2+ darts in the exact same segment (hardest 1-cam occlusion case).
         segs = [int(d["s"]) for d in darts if int(d.get("m", 0)) > 0]
         if len(segs) >= 2 and len(set(segs)) < len(segs):
             stacked_visits += 1
@@ -67,7 +94,12 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
             if v["shadow_match"]:
                 shadow_exact += 1
             elif len(misses) < 16:
-                crops = json.loads(v["diff_crops_json"]) if v["diff_crops_json"] else []
+                raw_crops = json.loads(v["diff_crops_json"]) if v["diff_crops_json"] else []
+                crop_entries = [
+                    {"index": idx, "dart_number": idx + 1}
+                    for idx, path in enumerate(raw_crops)
+                    if path
+                ]
                 pred = json.loads(v["shadow_pred_json"]) if v["shadow_pred_json"] else []
                 misses.append(
                     {
@@ -80,7 +112,7 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
                         "model_id": v["shadow_model_id"] or "cv-baseline",
                         "angle_tag": v["angle_tag"] or "default",
                         "lighting_tag": v["lighting_tag"] or "default",
-                        "crop_count": len(crops),
+                        "crops": crop_entries,
                     }
                 )
 
@@ -103,17 +135,10 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
     singles_missing = [c["bed"] for c in coverage if c["m"] == 1 and c["s"] != 25 and c["count"] < max(5, bed_target // 2)]
     bull_count = bed_counts.get((25, 2), 0) + bed_counts.get((25, 1), 0)
 
-    # Diversity stats across sessions that actually produced paired visits.
     active_session_ids = {v["session_id"] for v in visits}
-    angles = Counter(
-        (s["angle_tag"] or "default") for s in sessions if s["id"] in active_session_ids
-    )
-    lightings = Counter(
-        (s["lighting_tag"] or "default") for s in sessions if s["id"] in active_session_ids
-    )
-    cameras = Counter(
-        (s["camera_label"] or "Unknown") for s in sessions if s["id"] in active_session_ids
-    )
+    angles = Counter((s["angle_tag"] or "default") for s in sessions if s["id"] in active_session_ids)
+    lightings = Counter((s["lighting_tag"] or "default") for s in sessions if s["id"] in active_session_ids)
+    cameras = Counter((s["camera_label"] or "Unknown") for s in sessions if s["id"] in active_session_ids)
 
     suggestions: list[dict[str, Any]] = []
     if paired_visits == 0:
@@ -198,21 +223,11 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
                 }
             )
 
-    # Next milestone computation.
     next_milestone = next((m for m in milestones if m > paired_visits), milestones[-1] if milestones else 100)
     prev_milestone = max((m for m in milestones if m <= paired_visits), default=0)
 
-    # Disk usage of data_root.
-    disk_bytes = 0
-    if data_root.exists():
-        for p in data_root.rglob("*"):
-            if p.is_file():
-                try:
-                    disk_bytes += p.stat().st_size
-                except OSError:
-                    pass
+    disk_bytes = _cached_dataset_bytes(data_root)
     free_bytes = shutil.disk_usage(str(data_root if data_root.exists() else Path("/"))).free
-
     runs = store.list_training_runs(limit=20)
 
     return {
@@ -223,6 +238,7 @@ def compute_dashboard(store: Store, data_root: Path, device_info: dict[str, Any]
             "total_darts": total_darts,
             "unpaired_captures": unpaired_caps,
             "discarded_captures": discarded_caps,
+            "suspect_visits": suspect_visits,
             "stacked_visits": stacked_visits,
             "bust_visits": bust_visits,
             "checkout_visits": checkout_visits,

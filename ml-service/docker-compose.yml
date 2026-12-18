@@ -7,7 +7,7 @@ services:
       - "127.0.0.1:8787:8787"
     environment:
       - ML_DATA_DIR=/data
-      - ML_API_KEY=${ML_API_KEY:-}
+      - ML_API_KEY=${ML_API_KEY:?ML_API_KEY must be set in .env}
     volumes:
       - ./data:/data
     deploy:

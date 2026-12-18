@@ -6,10 +6,11 @@
 
 import { useSyncExternalStore } from "react";
 
-export const DEFAULT_ML_SERVER_URL = "https://wiktorjaro-homeserver.tail9304bb.ts.net:8445";
+export const DEFAULT_ML_SERVER_URL = (process.env.NEXT_PUBLIC_ML_SERVER_URL ?? "").trim();
 
 const CONFIG_KEY = "sd-ml-config-v1";
 const SESSION_KEY = "sd-ml-capture-session-v1";
+const OUTBOX_KEY = "sd-ml-visit-outbox-v1";
 const EVENT = "sd-ml-changed";
 
 export type MlConfig = {
@@ -84,6 +85,7 @@ export type SessionStatus = {
     recording: number;
     discarded: number;
     awaiting_capture: number;
+    suspect?: number;
   };
   shadow: {
     evaluated: number;
@@ -131,6 +133,7 @@ export type MlDashboardData = {
     total_darts: number;
     unpaired_captures: number;
     discarded_captures: number;
+    suspect_visits?: number;
     stacked_visits: number;
     bust_visits: number;
     checkout_visits: number;
@@ -177,7 +180,7 @@ export type MlDashboardData = {
     model_id: string;
     angle_tag: string;
     lighting_tag: string;
-    crop_count: number;
+    crops: { index: number; dart_number: number }[];
   }[];
   system: {
     torch: boolean;
@@ -375,6 +378,7 @@ export const mlApi = {
       is_bust: boolean;
       is_checkout: boolean;
       is_total_entry: boolean;
+      exclude_from_training?: boolean;
     },
   ) {
     return mlFetch<{ ok: boolean; milestone_run_id: string | null }>(
@@ -440,11 +444,19 @@ export const mlApi = {
     captureToken: string,
     kind: "empty_before" | "dart" | "empty_after",
     blob: Blob,
-    extra: { motionMeta?: Record<string, unknown>; cameraLabel?: string; zoom?: number } = {},
+    extra: {
+      clientCaptureId?: string;
+      dartIndex?: number;
+      motionMeta?: Record<string, unknown>;
+      cameraLabel?: string;
+      zoom?: number;
+    } = {},
   ) {
     const fd = new FormData();
     fd.append("kind", kind);
     fd.append("image", blob, `${kind}.jpg`);
+    if (extra.clientCaptureId) fd.append("client_capture_id", extra.clientCaptureId);
+    if (extra.dartIndex !== undefined) fd.append("dart_index", String(extra.dartIndex));
     if (extra.motionMeta) fd.append("motion_meta", JSON.stringify(extra.motionMeta));
     if (extra.cameraLabel) fd.append("camera_label", extra.cameraLabel);
     if (extra.zoom !== undefined) fd.append("zoom", String(extra.zoom));
@@ -473,8 +485,103 @@ export const mlApi = {
       body: JSON.stringify(patch),
     });
   },
-  cropImageUrl(cfg: MlConfig, captureId: string, index: number) {
-    const q = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : "";
-    return `${normalizeServerUrl(cfg.url)}/api/captures/${encodeURIComponent(captureId)}/crop/${index}${q}`;
+  async fetchCropBlob(cfg: MlConfig, captureId: string, index: number, signal?: AbortSignal): Promise<Blob> {
+    const headers = new Headers();
+    if (cfg.apiKey) headers.set("X-API-Key", cfg.apiKey);
+    const res = await fetch(
+      `${normalizeServerUrl(cfg.url)}/api/captures/${encodeURIComponent(captureId)}/crop/${index}`,
+      { headers, signal },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
   },
 };
+
+// --- Persisted ordered visit outbox (prevents dropped labels & delete/submit races) ---
+
+export type VisitOutboxInput =
+  | {
+      kind: "submit";
+      sessionId: string;
+      body: {
+        game_id: string;
+        turn_index: number;
+        player_id?: string;
+        darts: { s: number; m: number }[];
+        is_bust: boolean;
+        is_checkout: boolean;
+        is_total_entry: boolean;
+        exclude_from_training: boolean;
+      };
+    }
+  | {
+      kind: "delete";
+      sessionId: string;
+      gameId: string;
+      turnIndex: number;
+    };
+
+export type VisitOutboxItem = VisitOutboxInput & { id: string };
+
+export function readVisitOutbox(): VisitOutboxItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(OUTBOX_KEY);
+    return raw ? (JSON.parse(raw) as VisitOutboxItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeVisitOutbox(items: VisitOutboxItem[]): void {
+  if (typeof window === "undefined") return;
+  if (items.length === 0) window.localStorage.removeItem(OUTBOX_KEY);
+  else window.localStorage.setItem(OUTBOX_KEY, JSON.stringify(items));
+}
+
+export function enqueueVisitOutbox(item: VisitOutboxInput): void {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const queue = readVisitOutbox();
+  queue.push({ ...item, id });
+  writeVisitOutbox(queue);
+}
+
+let drainingOutbox: Promise<number> | null = null;
+
+/**
+ * Drains the persisted visit outbox strictly in FIFO order. Stops on the first transient
+ * network error so later items never overtake an earlier delete or submit.
+ */
+export function drainVisitOutbox(cfg: MlConfig): Promise<number> {
+  if (drainingOutbox) return drainingOutbox;
+  drainingOutbox = (async () => {
+    if (!cfg.enabled || !cfg.url) return readVisitOutbox().length;
+    while (true) {
+      const queue = readVisitOutbox();
+      const head = queue[0];
+      if (!head) return 0;
+      try {
+        if (head.kind === "submit") {
+          await mlApi.submitVisit(cfg, head.sessionId, head.body);
+        } else {
+          await mlApi.deleteVisit(cfg, head.sessionId, head.gameId, head.turnIndex);
+        }
+        // Re-read in case new items were enqueued while the request was in flight.
+        const latest = readVisitOutbox().filter((it) => it.id !== head.id);
+        writeVisitOutbox(latest);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "";
+        // Drop permanent 4xx errors (e.g. ended/deleted session) so they don't wedge the queue forever.
+        if (/HTTP 40[04]|HTTP 410|not found|has ended/i.test(msg)) {
+          const latest = readVisitOutbox().filter((it) => it.id !== head.id);
+          writeVisitOutbox(latest);
+          continue;
+        }
+        return readVisitOutbox().length;
+      }
+    }
+  })().finally(() => {
+    drainingOutbox = null;
+  });
+  return drainingOutbox;
+}

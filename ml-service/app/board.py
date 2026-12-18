@@ -153,25 +153,31 @@ def unscramble_visit(
     manual_darts: list[dict[str, int]],
 ) -> list[dict[str, Any]]:
     """
-    Assign unordered manual dart labels to physical dart frames [0..k-1] by minimizing
+    Assign unordered manual dart labels to physical dart frames [0..n_frames-1] by minimizing
     total geometric distance from each detected tip (u, v) to the labeled bed.
-    Handles mixed / random score-entry order cleanly.
+    When there are more manual labels than physical frames (e.g., a miss never landed on the board),
+    evaluates every subset of labels, strongly preferring to drop misses rather than scoring darts.
     """
     n_frames = len(detected_uvs)
     n_labels = len(manual_darts)
     if n_frames == 0 or n_labels == 0:
         return []
 
+    labels = [normalize_dart(d) for d in manual_darts]
     k = min(n_frames, n_labels)
-    labels = [normalize_dart(d) for d in manual_darts[:k]]
     uvs = detected_uvs[:k]
 
-    best_perm: tuple[int, ...] = tuple(range(k))
+    best_assignment: tuple[int, ...] = tuple(range(k))
     best_cost = float("inf")
     second_cost = float("inf")
+    best_dropped_non_miss = False
 
-    for perm in itertools.permutations(range(k)):
-        cost = 0.0
+    # Try every k-subset of label indices in every order (for <=3 darts, at most 6 permutations).
+    for perm in itertools.permutations(range(n_labels), k):
+        dropped_indices = [i for i in range(n_labels) if i not in perm]
+        # Strongly penalize dropping a non-miss label so misses (bounce-outs/off-board) are dropped first.
+        dropped_non_miss = sum(1 for i in dropped_indices if labels[i]["m"] > 0)
+        cost = dropped_non_miss * 2.0
         for frame_i, label_i in enumerate(perm):
             uv = uvs[frame_i]
             if uv is None:
@@ -182,16 +188,16 @@ def unscramble_visit(
         if cost < best_cost:
             second_cost = best_cost
             best_cost = cost
-            best_perm = perm
+            best_assignment = perm
+            best_dropped_non_miss = dropped_non_miss > 0
         elif cost < second_cost:
             second_cost = cost
 
-    # Margin between best and second-best assignment indicates confidence that order was unambiguous.
     margin = second_cost - best_cost if second_cost < float("inf") else 1.0
-    ambiguous = k > 1 and margin < 0.06
+    ambiguous = best_dropped_non_miss or (k > 1 and margin < 0.06)
 
     out: list[dict[str, Any]] = []
-    for frame_i, label_i in enumerate(best_perm):
+    for frame_i, label_i in enumerate(best_assignment):
         lbl = labels[label_i]
         uv = uvs[frame_i]
         dist = point_to_bed_distance(uv[0], uv[1], lbl["s"], lbl["m"]) if uv is not None else None

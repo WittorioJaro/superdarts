@@ -10,7 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .board import BOARD_RADIUS_MM, bed_center_uv, canonical_to_bed, multiset_match
+from .board import BOARD_RADIUS_MM, bed_center_uv, canonical_to_bed, multiset_match, point_to_bed_distance
 from .db import Store, now_ms
 
 try:
@@ -123,14 +123,20 @@ if TORCH_AVAILABLE:
             else:
                 x = build_diff_tensor_np(prev_bgr, curr_bgr, it.get("calibration"))
 
-            # Prefer diff-localized tip if it falls cleanly inside/near the labeled bed;
-            # otherwise anchor toward the labeled bed centroid.
+            # Only use the diff-localized tip when it agrees with the human-labeled bed
+            # (within ~5mm of the bed boundary); otherwise anchor to the human label's bed centroid
+            # so the model learns from manual labels instead of copying CV heuristic errors.
             lbl = it["label"]
             uv = it.get("uv")
-            if uv is not None and not it.get("ambiguous"):
+            s_lbl, m_lbl = int(lbl["s"]), int(lbl["m"])
+            if (
+                uv is not None
+                and not it.get("ambiguous")
+                and point_to_bed_distance(float(uv[0]), float(uv[1]), s_lbl, m_lbl) <= 0.03
+            ):
                 u, v = float(uv[0]), float(uv[1])
             else:
-                u, v = bed_center_uv(int(lbl["s"]), int(lbl["m"]))
+                u, v = bed_center_uv(s_lbl, m_lbl)
 
             if self.augment:
                 # Subtle brightness/noise jitter so model generalizes across room lighting.
@@ -150,6 +156,7 @@ class TrainerManager:
         self.models_dir = data_root / "models"
         self.models_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._train_lock = threading.Lock()
         self._model: Any = None
         self._model_id: str | None = None
         self._device_info = detect_device_info()
@@ -218,24 +225,29 @@ class TrainerManager:
         return {"s": 0, "m": 0}, "cv-baseline"
 
     def maybe_trigger_milestone(self) -> str | None:
-        settings = self.store.get_settings()
-        if not settings.get("auto_train_milestones", True):
-            return None
-        if self.store.has_active_training_run():
-            return None
+        with self._train_lock:
+            settings = self.store.get_settings()
+            if not settings.get("auto_train_milestones", True):
+                return None
+            if self.store.has_active_training_run():
+                return None
 
-        paired = self.store.paired_visit_count()
-        milestones = sorted(int(m) for m in settings.get("milestones", [25, 100, 250, 500, 1000, 2000]))
-        last_triggered = int(settings.get("last_milestone_triggered", 0))
-        reached = [m for m in milestones if last_triggered < m <= paired]
-        if not reached:
-            return None
+            paired = self.store.paired_visit_count()
+            milestones = sorted(int(m) for m in settings.get("milestones", [25, 100, 250, 500, 1000, 2000]))
+            last_triggered = int(settings.get("last_milestone_triggered", 0))
+            reached = [m for m in milestones if last_triggered < m <= paired]
+            if not reached:
+                return None
 
-        target_milestone = reached[-1]
-        self.store.update_settings({"last_milestone_triggered": target_milestone})
-        return self.start_training(trigger="milestone", milestone_visits=target_milestone)
+            target_milestone = reached[-1]
+            self.store.update_settings({"last_milestone_triggered": target_milestone})
+            return self._start_training_locked(trigger="milestone", milestone_visits=target_milestone, epochs=12)
 
     def start_training(self, trigger: str = "manual", milestone_visits: int | None = None, epochs: int = 12) -> str:
+        with self._train_lock:
+            return self._start_training_locked(trigger=trigger, milestone_visits=milestone_visits, epochs=epochs)
+
+    def _start_training_locked(self, trigger: str, milestone_visits: int | None, epochs: int) -> str:
         if self.store.has_active_training_run():
             raise RuntimeError("A training run is already in progress.")
 
@@ -371,6 +383,18 @@ class TrainerManager:
             abs_model_path = self.data_root / rel_model_path
             torch.save(model.state_dict(), str(abs_model_path))
 
+            # Only promote to active shadow model if there isn't one yet or this model
+            # beats/ties the active model on validation dart accuracy (with tip error tie-break).
+            should_promote = True
+            prev_active_id = self.store.get_settings().get("active_model_id")
+            if prev_active_id:
+                prev_run = self.store.get_training_run(prev_active_id)
+                if prev_run and prev_run.get("status") == "completed":
+                    prev_acc = float(prev_run.get("dart_accuracy") or 0.0)
+                    prev_mm = float(prev_run.get("tip_error_mm") or 1e9)
+                    if dart_acc < prev_acc or (dart_acc == prev_acc and mean_mm > prev_mm):
+                        should_promote = False
+
             self.store.update_training_run(
                 run_id,
                 status="completed",
@@ -379,14 +403,14 @@ class TrainerManager:
                 dart_accuracy=round(dart_acc, 4),
                 visit_accuracy=round(visit_acc, 4),
                 model_path=rel_model_path,
-                metrics={"split_mode": split_mode},
+                metrics={"split_mode": split_mode, "promoted": should_promote},
             )
 
-            # Promote to active shadow model so live play evaluates it immediately.
-            self.store.update_settings({"active_model_id": run_id})
-            with self._lock:
-                self._model = model
-                self._model_id = run_id
+            if should_promote:
+                self.store.update_settings({"active_model_id": run_id})
+                with self._lock:
+                    self._model = model
+                    self._model_id = run_id
         except Exception as exc:
             self.store.update_training_run(
                 run_id,

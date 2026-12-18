@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import secrets
 import sqlite3
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .board import multiset_match, normalize_dart, unscramble_visit
 
 DEFAULT_MILESTONES = [25, 100, 250, 500, 1000, 2000]
 DEFAULT_BED_TARGET = 15
+CAPTURE_TOKEN_TTL_MS = 24 * 60 * 60 * 1000  # 24 hours
 
 
 def now_ms() -> int:
@@ -23,17 +26,40 @@ class Store:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock_guard = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+    def session_lock(self, session_id: str) -> threading.Lock:
+        with self._lock_guard:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_id] = lock
+            return lock
+
+    @contextmanager
+    def _conn(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                if write and conn.in_transaction:
+                    conn.execute("COMMIT")
+            except Exception:
+                if write and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._conn(write=False) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -57,6 +83,7 @@ class Store:
                     id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                     seq INTEGER NOT NULL,
+                    client_capture_id TEXT,
                     created_at INTEGER NOT NULL,
                     completed_at INTEGER,
                     status TEXT NOT NULL DEFAULT 'recording',
@@ -84,6 +111,8 @@ class Store:
                     is_bust INTEGER NOT NULL DEFAULT 0,
                     is_checkout INTEGER NOT NULL DEFAULT 0,
                     is_total_entry INTEGER NOT NULL DEFAULT 0,
+                    excluded INTEGER NOT NULL DEFAULT 0,
+                    pairing_suspect INTEGER NOT NULL DEFAULT 0,
                     unscrambled_json TEXT,
                     shadow_match INTEGER,
                     created_at INTEGER NOT NULL,
@@ -123,6 +152,32 @@ class Store:
                 );
                 """
             )
+        with self._conn(write=True) as conn:
+            # Safe additive migrations for databases created before these columns existed.
+            cap_cols = {r["name"] for r in conn.execute("PRAGMA table_info(captures)").fetchall()}
+            if "client_capture_id" not in cap_cols:
+                conn.execute("ALTER TABLE captures ADD COLUMN client_capture_id TEXT")
+            visit_cols = {r["name"] for r in conn.execute("PRAGMA table_info(visits)").fetchall()}
+            if "excluded" not in visit_cols:
+                conn.execute("ALTER TABLE visits ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0")
+            if "pairing_suspect" not in visit_cols:
+                conn.execute("ALTER TABLE visits ADD COLUMN pairing_suspect INTEGER NOT NULL DEFAULT 0")
+
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_captures_session_client_id "
+                "ON captures(session_id, client_capture_id) WHERE client_capture_id IS NOT NULL"
+            )
+
+            # Recover from any container crash/restart that left a training run stuck in queued/running.
+            conn.execute(
+                """
+                UPDATE training_runs
+                SET status = 'failed', finished_at = ?, error = COALESCE(error, 'Interrupted by server restart')
+                WHERE status IN ('queued', 'running')
+                """,
+                (now_ms(),),
+            )
+
             defaults = {
                 "auto_train_milestones": json.dumps(True),
                 "milestones": json.dumps(DEFAULT_MILESTONES),
@@ -136,16 +191,13 @@ class Store:
     # --- Settings ---
 
     def get_settings(self) -> dict[str, Any]:
-        with self._connect() as conn:
+        with self._conn() as conn:
             rows = conn.execute("SELECT key, value FROM settings").fetchall()
-        out: dict[str, Any] = {}
-        for r in rows:
-            out[r["key"]] = json.loads(r["value"])
-        return out
+        return {r["key"]: json.loads(r["value"]) for r in rows}
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         allowed = {"auto_train_milestones", "milestones", "bed_target", "active_model_id", "last_milestone_triggered"}
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             for k, v in patch.items():
                 if k in allowed:
                     conn.execute(
@@ -167,7 +219,7 @@ class Store:
         sid = secrets.token_hex(8)
         token = secrets.token_urlsafe(24)
         ts = now_ms()
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO sessions (id, token, created_at, player_id, player_name, game_mode, angle_tag, lighting_tag)
@@ -178,19 +230,18 @@ class Store:
         return self.get_session(sid)  # type: ignore[return-value]
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._conn() as conn:
             row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            if not row:
-                return None
-            return self._row_to_session(row)
+            return self._row_to_session(row) if row else None
 
-    def verify_session_token(self, session_id: str, token: str | None) -> dict[str, Any] | None:
-        if not token:
-            return None
-        sess = self.get_session(session_id)
-        if not sess or not secrets.compare_digest(sess["token"], token):
-            return None
-        return sess
+    def is_session_token_valid(self, sess: dict[str, Any], token: str | None) -> bool:
+        if not token or not secrets.compare_digest(sess["token"], token):
+            return False
+        if sess.get("ended_at") is not None:
+            return False
+        if (now_ms() - int(sess["created_at"])) > CAPTURE_TOKEN_TTL_MS:
+            return False
+        return True
 
     def touch_phone(
         self,
@@ -199,7 +250,7 @@ class Store:
         zoom: float | None = None,
         active_state: str | None = None,
     ) -> None:
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             conn.execute(
                 """
                 UPDATE sessions
@@ -213,21 +264,21 @@ class Store:
             )
 
     def save_calibration(self, session_id: str, cal: dict[str, Any]) -> None:
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             conn.execute(
                 "UPDATE sessions SET calibration_json = ?, phone_seen_at = ? WHERE id = ?",
                 (json.dumps(cal), now_ms(), session_id),
             )
 
     def end_session(self, session_id: str) -> None:
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             conn.execute("UPDATE sessions SET ended_at = ?, active_state = 'ended' WHERE id = ?", (now_ms(), session_id))
 
     def get_session_status(self, session_id: str) -> dict[str, Any] | None:
         sess = self.get_session(session_id)
         if not sess:
             return None
-        with self._connect() as conn:
+        with self._conn() as conn:
             caps = conn.execute(
                 "SELECT id, seq, status, dart_paths_json, detected_darts_json, shadow_pred_json, created_at, completed_at "
                 "FROM captures WHERE session_id = ? ORDER BY seq DESC LIMIT 10",
@@ -245,13 +296,17 @@ class Store:
                 (session_id,),
             ).fetchone()
             unpaired_visits = conn.execute(
-                "SELECT COUNT(*) AS n FROM visits WHERE session_id = ? AND capture_id IS NULL",
+                "SELECT COUNT(*) AS n FROM visits WHERE session_id = ? AND capture_id IS NULL AND NOT (excluded = 1 AND dart_count = 0)",
+                (session_id,),
+            ).fetchone()["n"]
+            suspect_visits = conn.execute(
+                "SELECT COUNT(*) AS n FROM visits WHERE session_id = ? AND pairing_suspect = 1",
                 (session_id,),
             ).fetchone()["n"]
             shadow_stats = conn.execute(
                 """
                 SELECT COUNT(*) AS total, SUM(CASE WHEN shadow_match = 1 THEN 1 ELSE 0 END) AS exact
-                FROM visits WHERE session_id = ? AND shadow_match IS NOT NULL
+                FROM visits WHERE session_id = ? AND shadow_match IS NOT NULL AND excluded = 0 AND pairing_suspect = 0
                 """,
                 (session_id,),
             ).fetchone()
@@ -279,6 +334,7 @@ class Store:
                 "recording": int(counts["recording"] or 0),
                 "discarded": int(counts["discarded"] or 0),
                 "awaiting_capture": int(unpaired_visits or 0),
+                "suspect": int(suspect_visits or 0),
             },
             "shadow": {
                 "evaluated": int(shadow_stats["total"] or 0),
@@ -300,14 +356,40 @@ class Store:
 
     # --- Captures & FIFO Visit Pairing ---
 
-    def get_or_open_recording_capture(self, session_id: str) -> dict[str, Any]:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM captures WHERE session_id = ? AND status = 'recording' ORDER BY seq DESC LIMIT 1",
-                (session_id,),
-            ).fetchone()
-            if row:
-                return self._row_to_capture(row)
+    def get_or_open_capture(self, session_id: str, client_capture_id: str | None = None) -> dict[str, Any]:
+        """
+        Look up or create a capture row for the phone's current physical visit.
+        When `client_capture_id` is supplied, retries are idempotent and a new client_capture_id
+        never appends to a stale previous recording capture (which is finalized/discarded instead).
+        """
+        with self._conn(write=True) as conn:
+            if client_capture_id:
+                existing = conn.execute(
+                    "SELECT * FROM captures WHERE session_id = ? AND client_capture_id = ?",
+                    (session_id, client_capture_id),
+                ).fetchone()
+                if existing:
+                    return self._row_to_capture(existing)
+
+                # Close any older still-recording capture from a previous visit (e.g. missed empty_after upload).
+                stale_rows = conn.execute(
+                    "SELECT id, dart_paths_json FROM captures WHERE session_id = ? AND status = 'recording'",
+                    (session_id,),
+                ).fetchall()
+                ts = now_ms()
+                for st in stale_rows:
+                    has_darts = len(json.loads(st["dart_paths_json"])) > 0
+                    conn.execute(
+                        "UPDATE captures SET status = ?, completed_at = ? WHERE id = ?",
+                        ("ready" if has_darts else "discarded", ts, st["id"]),
+                    )
+            else:
+                row = conn.execute(
+                    "SELECT * FROM captures WHERE session_id = ? AND status = 'recording' ORDER BY seq DESC LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                if row:
+                    return self._row_to_capture(row)
 
             last_seq = conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) AS s FROM captures WHERE session_id = ?",
@@ -315,14 +397,17 @@ class Store:
             ).fetchone()["s"]
             cid = secrets.token_hex(8)
             conn.execute(
-                "INSERT INTO captures (id, session_id, seq, created_at, status) VALUES (?, ?, ?, ?, 'recording')",
-                (cid, session_id, int(last_seq) + 1, now_ms()),
+                """
+                INSERT INTO captures (id, session_id, seq, client_capture_id, created_at, status)
+                VALUES (?, ?, ?, ?, ?, 'recording')
+                """,
+                (cid, session_id, int(last_seq) + 1, client_capture_id, now_ms()),
             )
             row = conn.execute("SELECT * FROM captures WHERE id = ?", (cid,)).fetchone()
             return self._row_to_capture(row)
 
     def get_capture(self, capture_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._conn() as conn:
             row = conn.execute("SELECT * FROM captures WHERE id = ?", (capture_id,)).fetchone()
             return self._row_to_capture(row) if row else None
 
@@ -331,38 +416,56 @@ class Store:
         capture_id: str,
         *,
         empty_before_path: str | None = None,
+        dart_index: int | None = None,
         dart_path: str | None = None,
         diff_crop_path: str | None = None,
         detected_dart: dict[str, Any] | None = None,
         empty_after_path: str | None = None,
         motion_event: dict[str, Any] | None = None,
         finalize: bool = False,
+        discard_if_empty: bool = False,
         shadow_pred: list[dict[str, int]] | None = None,
         shadow_model_id: str | None = None,
     ) -> dict[str, Any]:
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             row = conn.execute("SELECT * FROM captures WHERE id = ?", (capture_id,)).fetchone()
             if not row:
                 raise ValueError(f"Capture {capture_id} not found")
-            dart_paths = json.loads(row["dart_paths_json"])
-            diff_crops = json.loads(row["diff_crops_json"])
-            detected_darts = json.loads(row["detected_darts_json"])
-            motion_events = json.loads(row["motion_events_json"])
+            dart_paths: list[str] = json.loads(row["dart_paths_json"])
+            diff_crops: list[str | None] = json.loads(row["diff_crops_json"])
+            detected_darts: list[dict[str, Any] | None] = json.loads(row["detected_darts_json"])
+            motion_events: list[dict[str, Any]] = json.loads(row["motion_events_json"])
 
             if dart_path is not None:
-                dart_paths.append(dart_path)
-            if diff_crop_path is not None:
-                diff_crops.append(diff_crop_path)
-            if detected_dart is not None:
-                detected_darts.append(detected_dart)
+                if dart_index is not None and dart_index >= 1:
+                    pos = dart_index - 1
+                    while len(dart_paths) <= pos:
+                        dart_paths.append("")
+                    while len(diff_crops) <= pos:
+                        diff_crops.append(None)
+                    while len(detected_darts) <= pos:
+                        detected_darts.append(None)
+                    dart_paths[pos] = dart_path
+                    diff_crops[pos] = diff_crop_path
+                    detected_darts[pos] = detected_dart
+                else:
+                    dart_paths.append(dart_path)
+                    diff_crops.append(diff_crop_path)
+                    detected_darts.append(detected_dart)
+
             if motion_event is not None:
                 motion_events.append(motion_event)
 
             next_status = row["status"]
             completed_at = row["completed_at"]
+            has_darts = any(bool(p) for p in dart_paths)
             if finalize and next_status == "recording":
-                next_status = "ready"
-                completed_at = now_ms()
+                if has_darts:
+                    next_status = "ready"
+                    completed_at = now_ms()
+                elif discard_if_empty:
+                    next_status = "discarded"
+                    completed_at = now_ms()
 
             conn.execute(
                 """
@@ -400,17 +503,26 @@ class Store:
         return self.get_capture(capture_id)  # type: ignore[return-value]
 
     def discard_last_capture(self, session_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        """
+        Discard the most recent capture in this session.
+        Handles recording, ready, AND already-paired captures (marking the paired visit excluded
+        so bad pairs can be cleanly removed without shifting later visits).
+        """
+        with self._conn(write=True) as conn:
             row = conn.execute(
-                "SELECT * FROM captures WHERE session_id = ? AND status IN ('recording', 'ready') ORDER BY seq DESC LIMIT 1",
+                "SELECT * FROM captures WHERE session_id = ? AND status IN ('recording', 'ready', 'paired') ORDER BY seq DESC LIMIT 1",
                 (session_id,),
             ).fetchone()
             if not row:
                 return None
+            if row["status"] == "paired":
+                conn.execute(
+                    "UPDATE visits SET capture_id = NULL, excluded = 1, shadow_match = NULL WHERE capture_id = ?",
+                    (row["id"],),
+                )
             conn.execute("UPDATE captures SET status = 'discarded', completed_at = ? WHERE id = ?", (now_ms(), row["id"]))
-            return self._row_to_capture(
-                conn.execute("SELECT * FROM captures WHERE id = ?", (row["id"],)).fetchone()
-            )
+            updated = conn.execute("SELECT * FROM captures WHERE id = ?", (row["id"],)).fetchone()
+            return self._row_to_capture(updated)
 
     def submit_visit(
         self,
@@ -423,11 +535,17 @@ class Store:
         is_bust: bool = False,
         is_checkout: bool = False,
         is_total_entry: bool = False,
+        exclude_from_training: bool = False,
     ) -> dict[str, Any]:
         norm = [normalize_dart(d) for d in darts]
+        non_miss_count = sum(1 for d in norm if d["m"] > 0)
+        # All-miss visits (0 darts on board) have no physical dart frames to pair with.
+        all_misses = (not is_total_entry) and len(norm) > 0 and non_miss_count == 0
+        excluded_flag = 1 if (exclude_from_training or is_total_entry or all_misses) else 0
+
         vid = secrets.token_hex(8)
         ts = now_ms()
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             existing = conn.execute(
                 "SELECT id, capture_id FROM visits WHERE session_id = ? AND game_id = ? AND turn_index = ?",
                 (session_id, game_id, turn_index),
@@ -436,10 +554,18 @@ class Store:
                 conn.execute(
                     """
                     UPDATE visits
-                    SET darts_json = ?, dart_count = ?, is_bust = ?, is_checkout = ?, is_total_entry = ?
+                    SET darts_json = ?, dart_count = ?, is_bust = ?, is_checkout = ?, is_total_entry = ?, excluded = ?
                     WHERE id = ?
                     """,
-                    (json.dumps(norm), len(norm), int(is_bust), int(is_checkout), int(is_total_entry), existing["id"]),
+                    (
+                        json.dumps(norm),
+                        len(norm),
+                        int(is_bust),
+                        int(is_checkout),
+                        int(is_total_entry),
+                        excluded_flag,
+                        existing["id"],
+                    ),
                 )
                 vid = existing["id"]
                 if existing["capture_id"]:
@@ -449,8 +575,8 @@ class Store:
                     """
                     INSERT INTO visits (
                         id, session_id, game_id, turn_index, player_id,
-                        darts_json, dart_count, is_bust, is_checkout, is_total_entry, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        darts_json, dart_count, is_bust, is_checkout, is_total_entry, excluded, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         vid,
@@ -463,20 +589,19 @@ class Store:
                         int(is_bust),
                         int(is_checkout),
                         int(is_total_entry),
+                        excluded_flag,
                         ts,
                     ),
                 )
 
-        # Pair immediately if a ready capture exists (pull-then-score) OR leave queued until
-        # pull-out finishes (score-then-pull)!
         self.reconcile_pairs(session_id)
-        with self._connect() as conn:
+        with self._conn() as conn:
             row = conn.execute("SELECT * FROM visits WHERE id = ?", (vid,)).fetchone()
             return self._row_to_visit(row)
 
     def delete_visit(self, session_id: str, game_id: str, turn_index: int) -> bool:
         """Undo reconciliation: remove a visit and release its capture back to 'ready'."""
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             row = conn.execute(
                 "SELECT id, capture_id FROM visits WHERE session_id = ? AND game_id = ? AND turn_index = ?",
                 (session_id, game_id, turn_index),
@@ -491,20 +616,29 @@ class Store:
 
     def reconcile_pairs(self, session_id: str) -> int:
         """
-        FIFO-pair the oldest 'ready' physical captures with the oldest unpaired visits.
-        Works identically whether the player enters scores before pulling darts or after pulling darts.
+        FIFO-pair the oldest 'ready' physical captures with the oldest unpaired visits inside
+        an IMMEDIATE write transaction. Excludes all-miss visits (0 board darts) from stealing
+        physical captures, and flags large dart-count mismatches as `pairing_suspect`.
         """
         paired_now = 0
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             while True:
                 cap = conn.execute(
                     "SELECT id FROM captures WHERE session_id = ? AND status = 'ready' ORDER BY seq ASC LIMIT 1",
                     (session_id,),
                 ).fetchone()
-                visit = conn.execute(
-                    "SELECT id FROM visits WHERE session_id = ? AND capture_id IS NULL ORDER BY created_at ASC LIMIT 1",
+                # Select oldest unpaired visit that can correspond to a physical capture
+                # (all-miss visits are skipped because 0 darts landed on the board).
+                visits = conn.execute(
+                    "SELECT id, darts_json, is_total_entry FROM visits WHERE session_id = ? AND capture_id IS NULL ORDER BY created_at ASC",
                     (session_id,),
-                ).fetchone()
+                ).fetchall()
+                visit = None
+                for v in visits:
+                    v_darts = json.loads(v["darts_json"])
+                    if v["is_total_entry"] or any(int(d.get("m", 0)) > 0 for d in v_darts):
+                        visit = v
+                        break
                 if not cap or not visit:
                     break
                 conn.execute("UPDATE visits SET capture_id = ? WHERE id = ?", (cap["id"], visit["id"]))
@@ -518,33 +652,46 @@ class Store:
         visit = conn.execute("SELECT * FROM visits WHERE id = ?", (visit_id,)).fetchone()
         if not cap or not visit:
             return
+        dart_paths = [p for p in json.loads(cap["dart_paths_json"]) if p]
         detected = json.loads(cap["detected_darts_json"])
         darts = json.loads(visit["darts_json"])
+
+        # Dart-count sanity check: if physical dart count disagrees with non-miss label count by > 1
+        # (and disagrees with total label count by > 1), flag the pair as suspect so it won't corrupt training.
+        non_miss = sum(1 for d in darts if int(d.get("m", 0)) > 0)
+        n_frames = len(dart_paths)
+        suspect = 0
+        if not visit["is_total_entry"]:
+            if abs(n_frames - non_miss) > 1 and abs(n_frames - len(darts)) > 1:
+                suspect = 1
+
         uvs = [
-            (float(d["uv"][0]), float(d["uv"][1])) if d.get("uv") else None
+            (float(d["uv"][0]), float(d["uv"][1])) if isinstance(d, dict) and d.get("uv") else None
             for d in detected
         ]
         unscrambled = unscramble_visit(uvs, darts)
 
         shadow_pred = json.loads(cap["shadow_pred_json"]) if cap["shadow_pred_json"] else None
         shadow_match: int | None = None
-        if shadow_pred is not None and not visit["is_total_entry"]:
+        if shadow_pred is not None and not visit["is_total_entry"] and not visit["excluded"] and not suspect:
             shadow_match = 1 if multiset_match(shadow_pred, darts) else 0
 
         conn.execute(
-            "UPDATE visits SET unscrambled_json = ?, shadow_match = ? WHERE id = ?",
-            (json.dumps(unscrambled), shadow_match, visit_id),
+            "UPDATE visits SET unscrambled_json = ?, shadow_match = ?, pairing_suspect = ? WHERE id = ?",
+            (json.dumps(unscrambled), shadow_match, suspect, visit_id),
         )
 
     def paired_visit_count(self) -> int:
-        with self._connect() as conn:
+        with self._conn() as conn:
             return int(
-                conn.execute("SELECT COUNT(*) AS n FROM visits WHERE capture_id IS NOT NULL AND is_total_entry = 0").fetchone()["n"]
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM visits WHERE capture_id IS NOT NULL AND is_total_entry = 0 AND excluded = 0 AND pairing_suspect = 0"
+                ).fetchone()["n"]
             )
 
     def list_training_samples(self) -> list[dict[str, Any]]:
-        """Return all clean paired dart samples with frame paths and session calibration."""
-        with self._connect() as conn:
+        """Return all clean, non-excluded, non-suspect paired dart samples with frame paths and session calibration."""
+        with self._conn() as conn:
             rows = conn.execute(
                 """
                 SELECT
@@ -561,7 +708,10 @@ class Store:
                 FROM visits v
                 JOIN captures c ON c.id = v.capture_id
                 JOIN sessions s ON s.id = v.session_id
-                WHERE v.capture_id IS NOT NULL AND v.is_total_entry = 0
+                WHERE v.capture_id IS NOT NULL
+                  AND v.is_total_entry = 0
+                  AND v.excluded = 0
+                  AND v.pairing_suspect = 0
                 ORDER BY v.created_at ASC
                 """
             ).fetchall()
@@ -591,14 +741,15 @@ class Store:
                             "calibration": cal,
                         }
                     )
-                prev_path = curr_path
+                if curr_path:
+                    prev_path = curr_path
         return samples
 
     # --- Training runs ---
 
     def create_training_run(self, trigger: str, milestone_visits: int | None, device: str, epochs: int) -> str:
         rid = secrets.token_hex(8)
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO training_runs (id, created_at, status, trigger, milestone_visits, device, epochs)
@@ -621,21 +772,21 @@ class Store:
                 cols.append(f"{k} = ?")
                 vals.append(v)
         vals.append(run_id)
-        with self._connect() as conn:
+        with self._conn(write=True) as conn:
             conn.execute(f"UPDATE training_runs SET {', '.join(cols)} WHERE id = ?", vals)
 
     def list_training_runs(self, limit: int = 20) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._conn() as conn:
             rows = conn.execute("SELECT * FROM training_runs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         return [self._row_to_run(r) for r in rows]
 
     def get_training_run(self, run_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._conn() as conn:
             row = conn.execute("SELECT * FROM training_runs WHERE id = ?", (run_id,)).fetchone()
         return self._row_to_run(row) if row else None
 
     def has_active_training_run(self) -> bool:
-        with self._connect() as conn:
+        with self._conn() as conn:
             n = conn.execute("SELECT COUNT(*) AS n FROM training_runs WHERE status IN ('queued', 'running')").fetchone()["n"]
         return int(n) > 0
 
@@ -666,6 +817,7 @@ class Store:
             "id": row["id"],
             "session_id": row["session_id"],
             "seq": row["seq"],
+            "client_capture_id": row["client_capture_id"],
             "created_at": row["created_at"],
             "completed_at": row["completed_at"],
             "status": row["status"],
@@ -693,6 +845,8 @@ class Store:
             "is_bust": bool(row["is_bust"]),
             "is_checkout": bool(row["is_checkout"]),
             "is_total_entry": bool(row["is_total_entry"]),
+            "excluded": bool(row["excluded"]),
+            "pairing_suspect": bool(row["pairing_suspect"]),
             "unscrambled": json.loads(row["unscrambled_json"]) if row["unscrambled_json"] else None,
             "shadow_match": None if row["shadow_match"] is None else bool(row["shadow_match"]),
             "created_at": row["created_at"],

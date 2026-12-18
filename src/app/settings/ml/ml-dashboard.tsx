@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { RINGS, SEGMENTS, labelPosition, wedgePath } from "@/lib/board-geometry";
 import {
   DEFAULT_ML_SERVER_URL,
+  type MlConfig,
   type MlDashboardData,
   type MlHealth,
   mlApi,
@@ -142,7 +143,7 @@ export function MlDashboard() {
               type="url"
               value={urlInput}
               onChange={(e) => setUrlDraft(e.target.value)}
-              placeholder={DEFAULT_ML_SERVER_URL}
+              placeholder={DEFAULT_ML_SERVER_URL || "https://your-homeserver.ts.net:8445"}
               className="h-12 rounded-xl border border-wire bg-ink px-3.5 text-sm text-chalk focus:border-chalk focus:outline-none"
             />
           </label>
@@ -451,16 +452,15 @@ export function MlDashboard() {
                         Pred: <strong className="text-double">{m.predicted.join(", ") || "—"}</strong>
                       </span>
                     </div>
-                    {m.crop_count > 0 && (
+                    {m.crops.length > 0 && (
                       <div className="grid grid-cols-3 gap-1.5 pt-1">
-                        {Array.from({ length: Math.min(3, m.crop_count) }, (_, idx) => (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            key={idx}
-                            src={mlApi.cropImageUrl(saved, m.capture_id, idx)}
-                            alt={`Dart ${idx + 1} diff crop`}
-                            className="aspect-square w-full rounded-lg bg-black object-cover"
-                            loading="lazy"
+                        {m.crops.slice(0, 3).map((crop) => (
+                          <AuthCropImage
+                            key={crop.index}
+                            cfg={saved}
+                            captureId={m.capture_id}
+                            index={crop.index}
+                            label={`Dart ${crop.dart_number}`}
                           />
                         ))}
                       </div>
@@ -473,6 +473,51 @@ export function MlDashboard() {
         </>
       )}
     </div>
+  );
+}
+
+function AuthCropImage({
+  cfg,
+  captureId,
+  index,
+  label,
+}: {
+  cfg: MlConfig;
+  captureId: string;
+  index: number;
+  label: string;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    mlApi
+      .fetchCropBlob(cfg, captureId, index, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {});
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [cfg, captureId, index]);
+
+  if (!src) {
+    return <div className="flex aspect-square w-full items-center justify-center rounded-lg bg-black/60 text-[10px] text-dim">{label}</div>;
+  }
+
+  return (
+    <figure className="relative overflow-hidden rounded-lg bg-black">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={`${label} diff crop`} className="aspect-square w-full object-cover" loading="lazy" />
+      <figcaption className="absolute right-1 bottom-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-chalk">
+        {label}
+      </figcaption>
+    </figure>
   );
 }
 

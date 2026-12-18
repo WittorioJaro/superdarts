@@ -37,6 +37,31 @@ function touchDistance(a: { clientX: number; clientY: number }, b: { clientX: nu
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 }
 
+function makeCaptureId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `cap-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function withRetries<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      const msg = e instanceof Error ? e.message : "";
+      // Never retry permanent 4xx errors (ended session, invalid token, bad request).
+      if (/HTTP 4\d\d|has ended|Invalid/i.test(msg)) throw e;
+      if (i < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 export function CaptureClient({ sessionId, logo }: { sessionId: string; logo: ReactNode }) {
   const [conn, setConn] = useState<{ serverUrl: string; token: string } | null>(null);
   const [hashChecked, setHashChecked] = useState(false);
@@ -121,6 +146,8 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
   const detectorRef = useRef<CaptureMotionDetector>(new CaptureMotionDetector());
   const uploadChainRef = useRef<Promise<void>>(Promise.resolve());
   const emptyBeforeBlobRef = useRef<Blob | null>(null);
+  const activeCaptureIdRef = useRef<string>(makeCaptureId());
+  const calibrationRef = useRef<BoardCalibration | null>(null);
 
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
@@ -132,7 +159,8 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
   useEffect(() => {
     monitoringRef.current = monitoring;
     activeLabelRef.current = activeLabel;
-  }, [monitoring, activeLabel]);
+    calibrationRef.current = calibration;
+  }, [monitoring, activeLabel, calibration]);
 
   const currentPlan = useMemo(() => planZoom(zoom, nativeRange, MAX_TOTAL_ZOOM, true), [zoom, nativeRange]);
   const { min: minZoom, max: maxZoom } = useMemo(() => getZoomBounds(nativeRange, MAX_TOTAL_ZOOM, true), [nativeRange]);
@@ -232,9 +260,16 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
       const canvas = previewCanvasRef.current;
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
         if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          const hadCal = calibrationRef.current !== null && canvas.width > 0 && canvas.height > 0;
           canvas.width = video.videoWidth;
           canvas.height = video.videoHeight;
           setVideoDims({ w: video.videoWidth, h: video.videoHeight });
+          // Phone rotated / resolution changed: pause monitoring immediately so we never upload
+          // frames against a stale calibration geometry.
+          if (hadCal) {
+            setMonitoring(false);
+            setNeedsRecalibrate(true);
+          }
         }
         const ctx = canvas.getContext("2d", { alpha: false });
         if (ctx) {
@@ -304,33 +339,49 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
 
       if (ev.type === "dart_settled") {
         const dartNum = ev.dartNumber;
+        if (dartNum === 1) {
+          activeCaptureIdRef.current = makeCaptureId();
+        }
+        const captureId = activeCaptureIdRef.current;
         const emptyBefore = dartNum === 1 ? emptyBeforeBlobRef.current : null;
         void snapshotJpeg().then((blob) => {
           if (!blob) return;
           enqueueUpload(async () => {
             if (emptyBefore) {
-              await mlApi.uploadFrame(serverUrl, sessionId, token, "empty_before", emptyBefore, {
+              await withRetries(() =>
+                mlApi.uploadFrame(serverUrl, sessionId, token, "empty_before", emptyBefore, {
+                  clientCaptureId: captureId,
+                  cameraLabel: activeLabelRef.current,
+                  zoom: zoomRef.current,
+                }),
+              );
+            }
+            await withRetries(() =>
+              mlApi.uploadFrame(serverUrl, sessionId, token, "dart", blob, {
+                clientCaptureId: captureId,
+                dartIndex: dartNum,
+                motionMeta: { dartNumber: dartNum, emptyDiff: ev.emptyDiff, stableDiff: ev.stableDiff, ts: Date.now() },
                 cameraLabel: activeLabelRef.current,
                 zoom: zoomRef.current,
-              });
-            }
-            await mlApi.uploadFrame(serverUrl, sessionId, token, "dart", blob, {
-              motionMeta: { dartNumber: dartNum, emptyDiff: ev.emptyDiff, stableDiff: ev.stableDiff, ts: Date.now() },
-              cameraLabel: activeLabelRef.current,
-              zoom: zoomRef.current,
-            });
+              }),
+            );
           });
         });
       } else if (ev.type === "board_cleared" && ev.hadDarts > 0) {
+        const captureId = activeCaptureIdRef.current;
+        activeCaptureIdRef.current = makeCaptureId();
         void snapshotJpeg().then((blob) => {
           if (!blob) return;
           emptyBeforeBlobRef.current = blob;
           enqueueUpload(async () => {
-            await mlApi.uploadFrame(serverUrl, sessionId, token, "empty_after", blob, {
-              motionMeta: { hadDarts: ev.hadDarts, emptyDiff: ev.emptyDiff, ts: Date.now() },
-              cameraLabel: activeLabelRef.current,
-              zoom: zoomRef.current,
-            });
+            await withRetries(() =>
+              mlApi.uploadFrame(serverUrl, sessionId, token, "empty_after", blob, {
+                clientCaptureId: captureId,
+                motionMeta: { hadDarts: ev.hadDarts, emptyDiff: ev.emptyDiff, ts: Date.now() },
+                cameraLabel: activeLabelRef.current,
+                zoom: zoomRef.current,
+              }),
+            );
             setCapturedVisits((n) => n + 1);
           });
         });
@@ -375,7 +426,11 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
     panRef.current = effPan;
     setZoom(clamped);
     setPan(effPan);
-    if (calibration) setNeedsRecalibrate(true);
+    if (calibration) {
+      // Pause monitoring immediately so zoom/pan motion isn't mistaken for a landed dart.
+      setMonitoring(false);
+      setNeedsRecalibrate(true);
+    }
 
     if (plan.nativeZoom !== null && trackRef.current) {
       void applyNativeZoom(trackRef.current, plan.nativeZoom).then((ok) => {
@@ -457,17 +512,37 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
   }
 
   function markEmpty() {
+    const hadDarts = detectorRef.current.state.dartCount;
+    const captureId = activeCaptureIdRef.current;
+    activeCaptureIdRef.current = makeCaptureId();
+
     const gray = sampleGrayFrame();
     if (gray) {
       detectorRef.current.setEmptyReference(gray);
     } else {
       detectorRef.current.markEmptyNow();
     }
-    void snapshotJpeg().then((blob) => {
-      if (blob) emptyBeforeBlobRef.current = blob;
-    });
     setPhase("empty");
     setDartCount(0);
+
+    void snapshotJpeg().then((blob) => {
+      if (!blob) return;
+      emptyBeforeBlobRef.current = blob;
+      if (hadDarts > 0) {
+        // Finalize the open capture on the server so the next visit's darts don't append to it.
+        enqueueUpload(async () => {
+          await withRetries(() =>
+            mlApi.uploadFrame(serverUrl, sessionId, token, "empty_after", blob, {
+              clientCaptureId: captureId,
+              motionMeta: { hadDarts, manualEmpty: true, ts: Date.now() },
+              cameraLabel: activeLabelRef.current,
+              zoom: zoomRef.current,
+            }),
+          );
+          setCapturedVisits((n) => n + 1);
+        });
+      }
+    });
   }
 
   async function discardLast() {
@@ -710,14 +785,24 @@ function CaptureLive({ sessionId, serverUrl, token }: { sessionId: string; serve
           </button>
 
           {calibration && (
-            <button
-              type="button"
-              onClick={() => void rotateCal(1)}
-              title="Rotate calibration grid by 1 sector (18°)"
-              className="h-13 rounded-2xl bg-ink/80 px-3.5 text-sm font-semibold text-chalk backdrop-blur active:scale-[0.97]"
-            >
-              ↻ 18°
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void rotateCal(-2)}
+                title="Rotate calibration grid counter-clockwise by 2 sectors (36°, preserving red/green parity)"
+                className="h-13 rounded-2xl bg-ink/80 px-3 text-sm font-semibold text-chalk backdrop-blur active:scale-[0.97]"
+              >
+                ↺ 36°
+              </button>
+              <button
+                type="button"
+                onClick={() => void rotateCal(2)}
+                title="Rotate calibration grid clockwise by 2 sectors (36°, preserving red/green parity)"
+                className="h-13 rounded-2xl bg-ink/80 px-3 text-sm font-semibold text-chalk backdrop-blur active:scale-[0.97]"
+              >
+                ↻ 36°
+              </button>
+            </>
           )}
 
           {monitoring && (

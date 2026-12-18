@@ -94,6 +94,11 @@ def test_board_geometry_and_unscrambling() -> None:
     assert [m["bed"] for m in matched] == ["S5", "T20", "D16"]
     assert all(not m["ambiguous"] for m in matched)
 
+    # 2 physical dart frames + [S20, Miss, S5] -> drops Miss instead of dropping S5!
+    uvs2 = [bed_center_uv(20, 1), bed_center_uv(5, 1)]
+    matched2 = unscramble_visit(uvs2, [{"s": 20, "m": 1}, {"s": 0, "m": 0}, {"s": 5, "m": 1}])
+    assert [m["bed"] for m in matched2] == ["S20", "S5"]
+
 
 def test_auto_calibration_and_diff_isolation(tmp_path: Path) -> None:
     empty = render_synthetic_board()
@@ -256,3 +261,101 @@ def test_end_to_end_pairing_undo_dashboard_and_training(tmp_path: Path) -> None:
         assert final_run["status"] == "completed", final_run.get("error")
         assert final_run["metrics"]["split_mode"] == "session_holdout"
         assert final_run["tip_error_mm"] is not None
+
+
+def test_security_and_robustness_guards(tmp_path: Path) -> None:
+    # Fails closed if ML_API_KEY is empty and allow_no_auth is not set
+    with pytest.raises(RuntimeError, match="ML_API_KEY must be set"):
+        create_app(data_dir=tmp_path / "failclosed", api_key="", allow_no_auth=False)
+
+    api_key = "strong-key"
+    app = create_app(data_dir=tmp_path / "live", api_key=api_key)
+    client = TestClient(app)
+    hdr = {"X-API-Key": api_key}
+
+    sess = client.post("/api/sessions", headers=hdr, json={"player_id": "me"}).json()
+    ph = {"X-Capture-Token": sess["token"]}
+    empty = render_synthetic_board()
+    empty_jpg = encode_jpg(empty)
+    d1_img = draw_synthetic_dart(empty, 320, int(round(240 - 0.606 * 165)))
+
+    client.post(f"/api/sessions/{sess['id']}/calibrate", headers=ph, files={"image": ("e.jpg", empty_jpg, "image/jpeg")})
+
+    # Malformed motion_meta returns 400 (not 500)
+    bad_meta = client.post(
+        f"/api/sessions/{sess['id']}/captures/frame",
+        headers=ph,
+        data={"kind": "empty_before", "motion_meta": "{broken"},
+        files={"image": ("e.jpg", empty_jpg, "image/jpeg")},
+    )
+    assert bad_meta.status_code == 400
+
+    # Zero-dart empty_after discards capture cleanly instead of leaving it recording
+    z_res = client.post(
+        f"/api/sessions/{sess['id']}/captures/frame",
+        headers=ph,
+        data={"kind": "empty_after", "client_capture_id": "cap-empty"},
+        files={"image": ("e.jpg", empty_jpg, "image/jpeg")},
+    )
+    assert z_res.status_code == 200
+    assert z_res.json()["capture"]["status"] == "discarded"
+
+    # Opponent excluded visit consumes physical capture without polluting dashboard or shifting next visit
+    for cid in ("cap-opp", "cap-mine"):
+        client.post(f"/api/sessions/{sess['id']}/captures/frame", headers=ph, data={"kind": "empty_before", "client_capture_id": cid}, files={"image": ("e.jpg", empty_jpg, "image/jpeg")})
+        # Duplicate retry with same client_capture_id + dart_index is idempotent (still 1 dart!)
+        for _ in range(2):
+            client.post(f"/api/sessions/{sess['id']}/captures/frame", headers=ph, data={"kind": "dart", "client_capture_id": cid, "dart_index": "1"}, files={"image": ("d1.jpg", encode_jpg(d1_img), "image/jpeg")})
+        client.post(f"/api/sessions/{sess['id']}/captures/frame", headers=ph, data={"kind": "empty_after", "client_capture_id": cid}, files={"image": ("e.jpg", empty_jpg, "image/jpeg")})
+
+    # All-miss visit does NOT steal cap-opp
+    all_miss = client.post(
+        f"/api/sessions/{sess['id']}/visits",
+        headers=hdr,
+        json={"game_id": "g1", "turn_index": 0, "darts": [{"s": 0, "m": 0}, {"s": 0, "m": 0}]},
+    ).json()["visit"]
+    assert all_miss["capture_id"] is None
+
+    # Opponent visit (excluded) consumes cap-opp
+    opp = client.post(
+        f"/api/sessions/{sess['id']}/visits",
+        headers=hdr,
+        json={"game_id": "g1", "turn_index": 1, "darts": [{"s": 5, "m": 1}], "exclude_from_training": True},
+    ).json()["visit"]
+    assert opp["capture_id"] is not None
+    assert opp["excluded"] is True
+
+    # My visit gets cap-mine (not shifted onto cap-opp!)
+    mine = client.post(
+        f"/api/sessions/{sess['id']}/visits",
+        headers=hdr,
+        json={"game_id": "g1", "turn_index": 2, "darts": [{"s": 20, "m": 3}]},
+    ).json()["visit"]
+    assert mine["capture_id"] is not None
+    assert mine["capture_id"] != opp["capture_id"]
+
+    # Dashboard counts ONLY my non-excluded visit
+    dash = client.get("/api/dashboard", headers=hdr).json()
+    assert dash["totals"]["paired_visits"] == 1
+
+    # Query-string ?key= is rejected on crop endpoint; X-API-Key header succeeds
+    cap_id = mine["capture_id"]
+    assert client.get(f"/api/captures/{cap_id}/crop/0?key={api_key}").status_code == 401
+    assert client.get(f"/api/captures/{cap_id}/crop/0", headers=hdr).status_code == 200
+
+    # Discard-last also works on an already-paired capture and marks its visit excluded
+    disc = client.post(f"/api/sessions/{sess['id']}/captures/discard-last", headers=hdr)
+    assert disc.status_code == 200
+    assert disc.json()["discarded"]["id"] == cap_id
+    dash_after = client.get("/api/dashboard", headers=hdr).json()
+    assert dash_after["totals"]["paired_visits"] == 0
+
+    # Ended session rejects new frame uploads
+    client.post(f"/api/sessions/{sess['id']}/end", headers=hdr)
+    ended = client.post(
+        f"/api/sessions/{sess['id']}/captures/frame",
+        headers=ph,
+        data={"kind": "empty_before"},
+        files={"image": ("e.jpg", empty_jpg, "image/jpeg")},
+    )
+    assert ended.status_code == 410
