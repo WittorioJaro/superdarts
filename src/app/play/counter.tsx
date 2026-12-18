@@ -7,6 +7,7 @@ import { Pad, TotalPad, keepFocus } from "@/components/pad";
 import { Bone } from "@/components/skeleton";
 import { Sheet } from "@/components/ui";
 import { CallerButton } from "@/components/caller-settings";
+import { CaptureControl } from "@/components/capture-control";
 import { GoodDarts } from "@/components/good-darts";
 import { hush, say, useCallerSettings, warmCaller } from "@/lib/caller";
 import { GOOD_DARTS, callsFor } from "@/lib/caller-calls";
@@ -309,6 +310,7 @@ export function Play({ game, scope = OWN_GAMES }: { game: ActiveGame; scope?: Pl
             <span className="font-medium">{game.kind === "match" ? "Leave" : "End"}</span>
           </button>
           <CallerButton className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl hover:bg-cabinet" />
+          <CaptureControl game={game} state={state} disabled={table} />
         </div>
         <p className="truncate text-center">
           <span className="font-display text-2xl font-bold">{gameTitle(game.mode, config)}</span>
