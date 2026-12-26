@@ -1,24 +1,24 @@
 import { RINGS, SEGMENTS, labelPosition, wedgePath } from "@/lib/board-geometry";
 import { doubleLabel } from "@/lib/darts/board";
-import { fmtAvg } from "@/lib/darts/stats";
+import { fmtAvg, weightedAverage } from "@/lib/darts/stats";
 
 const dateFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
 const ROLLING = 20;
 
 /** Three-dart average per game as bars, oldest on the left, with the rolling average of the last 20 games as a line. */
-export function AverageTrend({ points }: { points: { at: Date; average: number; kind: string }[] }) {
+export function AverageTrend({ points }: { points: { at: Date; average: number; points: number; darts: number; kind: string }[] }) {
   if (points.length < 2) {
     return <p className="text-dim">Play a couple of scoring games to see your average over time.</p>;
   }
   // The rolling line uses games before the visible window too, so its left end isn't skewed.
   const rolling = points.map((_, i) => {
     const win = points.slice(Math.max(0, i - ROLLING + 1), i + 1);
-    return win.reduce((n, p) => n + p.average, 0) / win.length;
+    return weightedAverage(win) ?? 0;
   });
   const data = points.slice(-40);
   const roll = rolling.slice(-40);
-  const max = Math.max(60, ...data.map((d) => d.average));
+  const max = Math.max(60, ...roll, ...data.map((d) => d.average));
   const top = Math.ceil(max / 20) * 20;
   const W = 640;
   const H = 200;

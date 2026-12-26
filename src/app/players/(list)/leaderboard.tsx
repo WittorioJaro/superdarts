@@ -33,7 +33,7 @@ export function LeaderboardTable({ children }: { children: ReactNode }) {
   return (
     <div className="overflow-x-auto rounded-3xl bg-cabinet">
       <table className="w-full">
-        <caption className="sr-only">Leaderboard. Ratings come from ranked 501 matches; the other numbers from all matches.</caption>
+        <caption className="sr-only">Leaderboard. Ratings come from ranked 501 matches; the other numbers from completed human X01 matches.</caption>
       <thead>
         <tr className="border-b border-wire">
           <th scope="col" className="w-10 px-4 py-3 text-left text-sm font-medium text-dim">
@@ -52,7 +52,7 @@ export function LeaderboardTable({ children }: { children: ReactNode }) {
             First 9
           </th>
           <th scope="col" className={`${head} hidden md:table-cell`}>
-            Checkout
+            Double-out %
           </th>
           <th scope="col" className={`${head} hidden lg:table-cell`}>
             Best out
@@ -72,4 +72,4 @@ export function LeaderboardTable({ children }: { children: ReactNode }) {
 }
 
 export const FOOTNOTE =
-  "Ratings use Glicko-2 and only move after ranked 501 matches. The other columns count every X01 match between people; games against bots count on your own profile but not here.";
+  "Ratings use Glicko-2 and only move after ranked 501 matches. Other columns use completed X01 matches between people. Double-out percentage uses only double-out games.";

@@ -2,7 +2,7 @@
 
 import { Avatar } from "@/components/ui";
 import { dartLabel, doubleLabel } from "@/lib/darts/board";
-import { type BaseState, turnDarts } from "@/lib/darts/engine";
+import { type BaseState, turnAtDouble, turnDarts } from "@/lib/darts/engine";
 import { gameDetail, gameTitle } from "@/lib/darts/labels";
 import { type AnyState, MODES, type StateMap, results } from "@/lib/darts/modes";
 import { cricketMpr } from "@/lib/darts/modes/cricket";
@@ -10,11 +10,13 @@ import { BOBS_TARGETS } from "@/lib/darts/modes/practice";
 import { type ScoringStats, fmtAvg, fmtPct, scoringStats } from "@/lib/darts/stats";
 import type { ActiveGame } from "@/lib/game-store";
 
-export function playerStats(state: BaseState, player: number): ScoringStats {
+export function playerStats(state: BaseState, player: number, doubleOut = true): ScoringStats {
   const mine = state.turns.filter((t) => t.player === player);
   return scoringStats(
     mine.map((t) => ({
       points: t.points,
+      doubleOut,
+      scores: t.darts.filter((d) => !d.v).map((d) => d.score),
       darts: turnDarts(t),
       bust: t.bust,
       checkout: t.checkout,
@@ -22,7 +24,7 @@ export function playerStats(state: BaseState, player: number): ScoringStats {
       visit: t.visit,
       legKey: String(t.leg),
     })),
-    mine.reduce((n, t) => n + t.darts.reduce((k, d) => k + (d.v ? d.v.atDouble : d.atDouble ? 1 : 0), 0), 0),
+    doubleOut ? mine.reduce((n, t) => n + turnAtDouble(t), 0) : 0,
   );
 }
 
@@ -73,13 +75,13 @@ export function Summary({
   }
 
   const showScoring = info.scoring;
-  const stats = game.players.map((_, i) => playerStats(state, i));
+  const stats = game.players.map((_, i) => playerStats(state, i, config.out === "double"));
   const rows: { label: string; value: (s: ScoringStats) => string; x01?: boolean }[] = [
-    { label: "3-dart average", value: (s) => fmtAvg(s.average) },
+    { label: "3-dart average", value: (s) => fmtAvg(s.darts ? s.average : null) },
     { label: "First 9 average", value: (s) => fmtAvg(s.first9), x01: true },
-    { label: "Checkout rate", value: (s) => (s.checkoutAttempts ? `${fmtPct(s.checkoutPct)} (${s.checkouts}/${s.checkoutAttempts})` : "–"), x01: true },
+    { label: "Double-out rate", value: (s) => (s.checkoutAttempts ? `${fmtPct(s.checkoutPct)} (${s.checkouts}/${s.checkoutAttempts})` : "–"), x01: true },
     { label: "Highest checkout", value: (s) => (s.highestCheckout ? String(s.highestCheckout) : "–"), x01: true },
-    { label: "Highest visit", value: (s) => String(s.highest) },
+    { label: "Highest visit", value: (s) => s.visits ? String(s.highest) : "–" },
     { label: "180s", value: (s) => String(s.n180) },
     { label: "140+", value: (s) => String(s.n140) },
     { label: "100+", value: (s) => String(s.n100) },
@@ -176,7 +178,7 @@ function practiceHeadline(game: ActiveGame, state: AnyState): string {
   const darts = state.turns.reduce((n, t) => n + turnDarts(t), 0);
   switch (game.mode) {
     case "scoring":
-      return `${fmtAvg(playerStats(state, 0).average)} average`;
+      return `${fmtAvg(darts ? playerStats(state, 0).average : null)} average`;
     case "x01":
       return state.finished ? `${darts} darts` : `${(s as StateMap["x01"]).remaining[0]} left`;
     case "around":

@@ -9,7 +9,7 @@ import { type BotModel, levelModel } from "@/lib/darts/bot";
 import { isModeId, replay, type AnyConfig, type ModeId } from "@/lib/darts/modes";
 import { goodDartsByPlayer } from "@/lib/caller-calls";
 import { configSchemas, dartSchema } from "@/lib/darts/schemas";
-import { type StatTurn, scoringStats, cricketMpr } from "@/lib/darts/stats";
+import { weightedAverage, type StatTurn, scoringStats, cricketMpr } from "@/lib/darts/stats";
 
 /** Players with a Google account. Guests are one-off and only show up in the games they played. */
 export async function listPlayers() {
@@ -46,12 +46,12 @@ export interface GameRow {
   players: { id: string; name: string; color: string; score: number; average: number | null; winner: boolean; legsWon: number; setsWon: number }[];
 }
 
-export async function recentGames(playerId: string, limit = 8): Promise<GameRow[]> {
+export async function recentGames(playerId: string, limit = 8, scope: StatsScope = "all", range: StatsRange = "all"): Promise<GameRow[]> {
   const mine = db
     .select({ id: games.id })
     .from(gamePlayers)
     .innerJoin(games, eq(games.id, gamePlayers.gameId))
-    .where(eq(gamePlayers.playerId, playerId))
+    .where(and(eq(gamePlayers.playerId, playerId), statsFilter(scope, range)))
     .orderBy(desc(games.finishedAt))
     .limit(limit);
 
@@ -85,13 +85,22 @@ export async function recentGames(playerId: string, limit = 8): Promise<GameRow[
 export type StatsScope = "all" | "match" | "practice";
 export type StatsRange = "all" | "30d";
 
+function competitiveGames() {
+  return and(eq(games.kind, "match"), eq(games.mode, "x01"), eq(games.status, "finished"), noBots());
+}
+
+function statsFilter(scope: StatsScope, range: StatsRange) {
+  return and(scope === "match" ? competitiveGames() : scope === "practice" ? eq(games.kind, "practice") : undefined, sinceRange(range));
+}
+
+const doubleOut = sql<boolean>`coalesce(${games.config}->>'out', 'double') = 'double'`;
+const doubleAttempts = sql<number>`case when ${doubleOut} then greatest(${turns.atDouble},
+  (select count(*) from darts ad where ad.game_id = ${turns.gameId} and ad.turn_seq = ${turns.seq} and ad.at_double),
+  case when ${turns.checkout} then 1 else 0 end) else 0 end::int`;
+
 /** Scoring and finishing stats across every X01 and free-throw visit in scope. */
 export async function playerStats(playerId: string, scope: StatsScope, range: StatsRange) {
-  const since = range === "30d" ? new Date(Date.now() - 30 * 24 * 3600 * 1000) : null;
-  const gameFilter = and(
-    scope === "all" ? undefined : eq(games.kind, scope),
-    since ? gte(games.finishedAt, since) : undefined,
-  );
+  const gameFilter = statsFilter(scope, range);
 
   const [turnRows, doubleRows, heat, matchRows, cricketGames, good] = await Promise.all([
     db
@@ -105,12 +114,16 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
         checkout: turns.checkout,
         startScore: turns.startScore,
         mode: games.mode,
-        atDouble: turns.atDouble,
-        legacyAttempts: sql<number>`(select count(*)::int from ${darts} where ${darts.gameId} = ${turns.gameId} and ${darts.turnSeq} = ${turns.seq} and ${darts.atDouble})`,
+        doubleOut,
+        atDouble: doubleAttempts,
+        scores: sql<number[] | null>`case when ${turns.visit} between 3 and 8 and ${games.mode} = 'x01'
+          then (select array_agg(d.score order by d.idx) from darts d
+            where d.game_id = ${turns.gameId} and d.turn_seq = ${turns.seq}) end`,
       })
       .from(turns)
       .innerJoin(games, eq(games.id, turns.gameId))
-      .where(and(eq(turns.playerId, playerId), inArray(games.mode, ["x01", "scoring"]), gameFilter)),
+      .where(and(eq(turns.playerId, playerId), inArray(games.mode, ["x01", "scoring"]), gameFilter))
+      .orderBy(asc(turns.gameId), asc(turns.seq)),
     db
       .select({
         target: darts.target,
@@ -120,7 +133,7 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
       })
       .from(darts)
       .innerJoin(games, eq(games.id, darts.gameId))
-      .where(and(eq(darts.playerId, playerId), eq(darts.atDouble, true), gameFilter))
+      .where(and(eq(darts.playerId, playerId), eq(darts.atDouble, true), sql`(${games.mode} <> 'x01' or ${doubleOut})`, gameFilter))
       .groupBy(darts.target, games.mode),
     db
       .select({ s: darts.segment, m: darts.multiplier, n: sql<number>`count(*)::int` })
@@ -133,13 +146,14 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
         winner: gamePlayers.winner,
         legsWon: gamePlayers.legsWon,
         average: gamePlayers.average,
+        points: gamePlayers.points, darts: gamePlayers.dartsThrown,
         finishedAt: games.finishedAt,
         kind: games.kind,
         mode: games.mode,
         status: games.status,
         gameId: games.id,
         botFree: sql<boolean>`${noBots()}`,
-        legsPlayed: sql<number>`(select count(distinct ${turns.leg})::int from ${turns} where ${turns.gameId} = ${games.id})`,
+        legsPlayed: sql<number>`(select sum(gp.legs_won)::int from game_players gp where gp.game_id = ${games.id})`,
       })
       .from(gamePlayers)
       .innerJoin(games, eq(games.id, gamePlayers.gameId))
@@ -156,11 +170,11 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
     bust: t.bust,
     checkout: t.mode === "x01" && t.checkout,
     startScore: t.mode === "x01" ? t.startScore : null,
-    visit: t.mode === "x01" ? t.visit : 99,
+    visit: t.visit, scores: t.scores, doubleOut: t.doubleOut,
     legKey: `${t.gameId}:${t.leg}`,
   }));
 
-  const checkoutAttempts = turnRows.filter((r) => r.mode === "x01").reduce((n, r) => n + Math.max(r.atDouble, r.legacyAttempts), 0);
+  const checkoutAttempts = turnRows.filter((r) => r.mode === "x01").reduce((n, r) => n + r.atDouble, 0);
   const scoring = scoringStats(statTurns, checkoutAttempts);
 
   const doubles = new Map<number, { attempts: number; hits: number }>();
@@ -172,13 +186,12 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
     doubles.set(r.target, d);
   }
 
-  const matches = matchRows.filter((r) => r.kind === "match" && r.botFree);
-  // A match ended early counts its legs, but not as a win or a loss.
+  const matches = matchRows.filter((r) => r.kind === "match" && r.mode === "x01" && r.botFree);
   const decided = matches.filter((m) => m.status === "finished");
   const cricketVisits = cricketGames.flatMap((g) => g.turns);
   const averages = matchRows
     .filter((r) => r.average !== null && (r.mode === "x01" || r.mode === "scoring"))
-    .map((r) => ({ at: r.finishedAt, average: r.average!, kind: r.kind, gameId: r.gameId }));
+    .map((r) => ({ at: r.finishedAt, average: r.average!, points: r.points, darts: r.darts, kind: r.kind, gameId: r.gameId }));
 
   return {
     scoring,
@@ -190,15 +203,15 @@ export async function playerStats(playerId: string, scope: StatsScope, range: St
     matches: {
       played: decided.length,
       won: decided.filter((m) => m.winner).length,
-      legsWon: matches.reduce((n, m) => n + m.legsWon, 0),
-      legsPlayed: matches.reduce((n, m) => n + m.legsPlayed, 0),
+      legsWon: decided.reduce((n, m) => n + m.legsWon, 0),
+      legsPlayed: decided.reduce((n, m) => n + m.legsPlayed, 0),
       form: decided.slice(-10).map((m) => m.winner),
     },
   };
 }
 
 /** Every practice session per drill, oldest first, for bests and trends. */
-export async function practiceHistory(playerId: string) {
+export async function practiceHistory(playerId: string, range: StatsRange = "all") {
   const rows = await db
     .select({
       mode: games.mode,
@@ -211,7 +224,7 @@ export async function practiceHistory(playerId: string) {
     })
     .from(gamePlayers)
     .innerJoin(games, eq(games.id, gamePlayers.gameId))
-    .where(and(eq(gamePlayers.playerId, playerId), eq(games.kind, "practice")))
+    .where(and(eq(gamePlayers.playerId, playerId), eq(games.kind, "practice"), sinceRange(range)))
     .orderBy(asc(games.finishedAt));
   return rows.map((r) => ({ ...r, mode: r.mode as ModeId, config: r.config as Record<string, unknown> }));
 }
@@ -296,9 +309,9 @@ export async function targetSpread(playerId: string, target: { s: number; m: 1 |
   return result;
 }
 
-export async function practiceTargets(playerId: string): Promise<{ s: number; m: number; total: number; hits: number }[]> {
+export async function practiceTargets(playerId: string, range: StatsRange = "all"): Promise<{ s: number; m: number; total: number; hits: number }[]> {
   const targets = new Map<string, { s: number; m: number; total: number; hits: number }>();
-  for (const d of await targetLandings(playerId, "all")) {
+  for (const d of await targetLandings(playerId, range)) {
     if (d.target === null) continue;
     const key = `${d.target}:${d.aimM}`;
     const t = targets.get(key) ?? { s: d.target, m: d.aimM, total: 0, hits: 0 };
@@ -313,20 +326,20 @@ export async function practiceVsMatch(playerId: string): Promise<{ week: Date; p
   week.setUTCDate(week.getUTCDate() - (week.getUTCDay() + 6) % 7 - 25 * 7);
   const rows = await db.select({ at: games.finishedAt, kind: games.kind, mode: games.mode, points: gamePlayers.points, darts: gamePlayers.dartsThrown })
     .from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
-    .where(and(eq(gamePlayers.playerId, playerId), gte(games.finishedAt, week), noBots()));
+    .where(and(eq(gamePlayers.playerId, playerId), gte(games.finishedAt, week), sql`(${games.kind} = 'practice' or (${competitiveGames()}))`));
   return Array.from({ length: 26 }, (_, i) => {
     const start = new Date(+week + i * 7 * 86400000);
     const bucket = rows.filter((r) => +r.at >= +start && +r.at < +start + 7 * 86400000);
     const matches = bucket.filter((r) => r.kind === "match" && r.mode === "x01");
-    const darts = matches.reduce((n, r) => n + r.darts, 0);
+
     return { week: start, practiceDarts: bucket.filter((r) => r.kind === "practice").reduce((n, r) => n + r.darts, 0),
-      matchAverage: darts ? matches.reduce((n, r) => n + r.points, 0) * 3 / darts : null };
+      matchAverage: weightedAverage(matches) };
   });
 }
 
-export async function fatigue(playerId: string): Promise<{ fromMinute: number; toMinute: number; average: number; darts: number }[]> {
+export async function fatigue(playerId: string, scope: StatsScope = "all", range: StatsRange = "all"): Promise<{ fromMinute: number; toMinute: number; average: number; darts: number }[]> {
   const mine = db.select({ id: games.id }).from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
-    .where(and(eq(gamePlayers.playerId, playerId), inArray(games.mode, ["x01", "scoring"])));
+    .where(and(eq(gamePlayers.playerId, playerId), inArray(games.mode, ["x01", "scoring"]), statsFilter(scope, range)));
   const starts = db.$with("session_starts").as(db.select({ gameId: darts.gameId,
     first: sql<Date>`min(${darts.thrownAt})`.as("first") }).from(darts)
     .where(inArray(darts.gameId, mine)).groupBy(darts.gameId));
@@ -372,16 +385,41 @@ export async function ghostModel(playerId: string, from: string, to: string): Pr
 
 /** Competitive stats come from grouped visits; aggregate-entry attempts use turns, old saves fall back to darts. */
 async function competitiveStats(range: StatsRange, gameIds?: string[]) {
-  const filter = and(eq(games.kind, "match"), eq(games.mode, "x01"), noBots(), sinceRange(range), gameIds ? inArray(games.id, gameIds) : undefined);
-  return db.select({ playerId: turns.playerId,
-    points: sql<number>`sum(${turns.points})::float`, darts: sql<number>`sum(${turns.dartsThrown})::int`,
-    firstPoints: sql<number>`coalesce(sum(${turns.points}) filter (where ${turns.visit} < 3), 0)::float`,
-    firstDarts: sql<number>`coalesce(sum(${turns.dartsThrown}) filter (where ${turns.visit} < 3), 0)::int`,
-    checkouts: sql<number>`count(*) filter (where ${turns.checkout})::int`,
-    attempts: sql<number>`sum(greatest(${turns.atDouble}, (select count(*) from darts ad where ad.game_id = ${turns.gameId} and ad.turn_seq = ${turns.seq} and ad.at_double)))::int`,
-    highestCheckout: sql<number>`coalesce(max(${turns.startScore}) filter (where ${turns.checkout}), 0)::int`,
-    n180: sql<number>`count(*) filter (where ${turns.points} = 180 and not ${turns.bust})::int`,
-  }).from(turns).innerJoin(games, eq(games.id, turns.gameId)).where(filter).groupBy(turns.playerId);
+  const visits = db.select({
+    playerId: turns.playerId, gameId: turns.gameId, seq: turns.seq, leg: turns.leg,
+    points: sql<number>`case when ${turns.bust} then 0 else ${turns.points} end`.as("credited"),
+    darts: turns.dartsThrown, checkout: turns.checkout, start: turns.startScore, bust: turns.bust,
+    attempts: doubleAttempts.as("attempts"), doubleOut: doubleOut.as("double_out"),
+    before: sql<number>`sum(${turns.dartsThrown}) over (
+      partition by ${turns.gameId}, ${turns.playerId}, ${turns.leg} order by ${turns.seq}
+    ) - ${turns.dartsThrown}`.as("prior_darts"),
+  }).from(turns).innerJoin(games, eq(games.id, turns.gameId))
+    .where(and(statsFilter("match", range), gameIds ? inArray(games.id, gameIds) : undefined)).as("visits");
+
+  // Only an early short visit can put dart nine inside a later turn.
+  // A visit total has no individual landings, so its prefix is unknown.
+  const prefix = sql`case
+    when ${visits.before} >= 9 or ${visits.bust} then 0
+    when ${visits.before} + ${visits.darts} <= 9 then ${visits.points}
+    else (select sum(d.score) from darts d where d.game_id = visits.game_id
+      and d.turn_seq = ${visits.seq} and d.idx < 9 - ${visits.before}) end`;
+  const legs = db.select({ playerId: visits.playerId,
+    points: sql<number>`sum(${visits.points})::float`.as("points"), darts: sql<number>`sum(${visits.darts})::int`.as("darts"),
+    firstPoints: sql<number | null>`case when count(${prefix}) = count(*) then sum(${prefix})::float end`.as("firstPoints"),
+    firstDarts: sql<number>`sum(greatest(0, least(${visits.darts}, 9 - ${visits.before})))::int`.as("firstDarts"),
+    checkouts: sql<number>`count(*) filter (where ${visits.checkout} and ${visits.doubleOut})::int`.as("checkouts"),
+    attempts: sql<number>`sum(${visits.attempts})::int`.as("attempts"),
+    highestCheckout: sql<number>`coalesce(max(${visits.start}) filter (where ${visits.checkout}), 0)::int`.as("highestCheckout"),
+    n180: sql<number>`count(*) filter (where ${visits.points} = 180)::int`.as("n180"),
+  }).from(visits).groupBy(visits.playerId, visits.gameId, visits.leg).as("legs");
+  return db.select({
+    playerId: legs.playerId,
+    points: sql<number>`sum(${legs.points})::float`, darts: sql<number>`sum(${legs.darts})::int`,
+    firstPoints: sql<number | null>`sum(${legs.firstPoints})::float`,
+    firstDarts: sql<number | null>`sum(${legs.firstDarts}) filter (where ${legs.firstPoints} is not null)::int`,
+    checkouts: sql<number>`sum(${legs.checkouts})::int`, attempts: sql<number>`sum(${legs.attempts})::int`,
+    highestCheckout: sql<number>`max(${legs.highestCheckout})::int`, n180: sql<number>`sum(${legs.n180})::int`,
+  }).from(legs).groupBy(legs.playerId);
 }
 
 export async function leaderboard(range: StatsRange): Promise<{
@@ -393,7 +431,7 @@ export async function leaderboard(range: StatsRange): Promise<{
       .from(players).leftJoin(ratings, eq(ratings.playerId, players.id)).where(isNotNull(players.userId)),
     db.select({ playerId: gamePlayers.playerId, matches: sql<number>`count(*)::int`, wins: sql<number>`count(*) filter (where ${gamePlayers.winner})::int` })
       .from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
-      .where(and(eq(games.kind, "match"), eq(games.status, "finished"), noBots(), sinceRange(range))).groupBy(gamePlayers.playerId),
+      .where(statsFilter("match", range)).groupBy(gamePlayers.playerId),
     competitiveStats(range),
   ]);
   const byStats = new Map(stats.map((r) => [r.playerId, r]));
@@ -401,7 +439,7 @@ export async function leaderboard(range: StatsRange): Promise<{
   return people.map((p) => {
     const s = byStats.get(p.playerId), t = byTotals.get(p.playerId);
     return { ...p, matches: t?.matches ?? 0, wins: t?.wins ?? 0, average: s?.darts ? s.points * 3 / s.darts : null,
-      first9: s?.firstDarts ? s.firstPoints * 3 / s.firstDarts : null, checkoutPct: s?.attempts ? s.checkouts * 100 / s.attempts : null,
+      first9: s?.firstDarts && s.firstPoints !== null ? s.firstPoints * 3 / s.firstDarts : null, checkoutPct: s?.attempts ? s.checkouts * 100 / s.attempts : null,
       highestCheckout: s?.highestCheckout ?? 0, n180: s?.n180 ?? 0 };
   }).sort((a, b) => (b.rating ?? -Infinity) - (a.rating ?? -Infinity) || (b.average ?? -Infinity) - (a.average ?? -Infinity) || a.name.localeCompare(b.name));
 }
@@ -412,7 +450,7 @@ export async function headToHead(aId: string, bId: string): Promise<{
   b: { average: number | null; highestCheckout: number; n180: number; checkoutPct: number | null }; games: GameRow[];
 }> {
   const rows = aId === bId ? [] : await db.query.games.findMany({
-    where: and(eq(games.kind, "match"), noBots(),
+    where: and(competitiveGames(),
       sql`exists (select 1 from game_players a where a.game_id = ${games.id} and a.player_id = ${aId})`,
       sql`exists (select 1 from game_players b where b.game_id = ${games.id} and b.player_id = ${bId})`),
     columns: { darts: false }, orderBy: desc(games.finishedAt),
@@ -423,14 +461,13 @@ export async function headToHead(aId: string, bId: string): Promise<{
     average: s?.darts ? s.points * 3 / s.darts : null, highestCheckout: s?.highestCheckout ?? 0,
     n180: s?.n180 ?? 0, checkoutPct: s?.attempts ? s.checkouts * 100 / s.attempts : null }; };
   let streak: { playerId: string; count: number } | null = null;
-  const decided = rows.filter((g) => g.status === "finished");
-  for (const g of decided) {
+  for (const g of rows) {
     if (g.winnerId !== aId && g.winnerId !== bId) break;
     if (!streak) streak = { playerId: g.winnerId, count: 1 };
     else if (streak.playerId === g.winnerId) streak.count++;
     else break;
   }
-  return { matches: decided.length, winsA: decided.filter((g) => g.winnerId === aId).length, winsB: decided.filter((g) => g.winnerId === bId).length,
+  return { matches: rows.length, winsA: rows.filter((g) => g.winnerId === aId).length, winsB: rows.filter((g) => g.winnerId === bId).length,
     streak, a: side(aId), b: side(bId), games: rows.map((g) => ({ id: g.id, kind: g.kind, mode: g.mode as ModeId,
       config: g.config as Record<string, unknown>, status: g.status, finishedAt: g.finishedAt, players: g.players.map((p) => ({
         id: p.playerId, name: p.player.name, color: p.player.color, score: p.score, average: p.average,
@@ -446,7 +483,7 @@ const allWeaknessTargets = cache(async (playerId: string): Promise<{ s: number; 
     practiceTargets(playerId),
     db.select({ s: darts.target, attempts: sql<number>`count(*)::int`, hits: sql<number>`count(*) filter (where ${darts.hit})::int` })
       .from(darts).innerJoin(games, eq(games.id, darts.gameId))
-      .where(and(eq(darts.playerId, playerId), eq(darts.atDouble, true), isNotNull(darts.target), sql`${games.mode} <> 'target'`)).groupBy(darts.target),
+      .where(and(eq(darts.playerId, playerId), eq(darts.atDouble, true), isNotNull(darts.target), sql`(${games.mode} <> 'x01' or ${doubleOut})`, sql`${games.mode} <> 'target'`)).groupBy(darts.target),
   ]);
   const targets = new Map<string, { s: number; m: 1 | 2 | 3; attempts: number; hits: number; rate: number }>();
   for (const r of practice) targets.set(`${r.s}:${r.m}`, { s: r.s, m: r.m as 1 | 2 | 3, attempts: r.total, hits: r.hits, rate: r.total ? r.hits / r.total : 0 });
@@ -470,9 +507,9 @@ export async function todaysTraining(playerId: string): Promise<{
   const [weak, finishes] = await Promise.all([
     weaknessTargets(playerId, 10),
     db.select({ min: band, checkouts: sql<number>`count(*) filter (where ${turns.checkout})::int`,
-      attempts: sql<number>`sum(greatest(${turns.atDouble}, (select count(*) from darts ad where ad.game_id = ${turns.gameId} and ad.turn_seq = ${turns.seq} and ad.at_double)))::int` })
+      attempts: sql<number>`sum(${doubleAttempts})::int` })
       .from(turns).innerJoin(games, eq(games.id, turns.gameId))
-      .where(and(eq(turns.playerId, playerId), eq(games.mode, "x01"), gte(turns.startScore, 41), lte(turns.startScore, 120))).groupBy(band),
+      .where(and(eq(turns.playerId, playerId), eq(games.mode, "x01"), doubleOut, gte(turns.startScore, 41), lte(turns.startScore, 120))).groupBy(band),
   ]);
   const treble = weak.find((t) => t.m === 3) ?? { s: 20, m: 3 as const, rate: 0, attempts: 0 };
   const doubles = weak.filter((t) => t.m === 2).slice(0, 2);
@@ -589,10 +626,11 @@ export async function achievements(playerId: string): Promise<{ id: string; titl
 
 /** Replaying raw cricket preserves whether marks were useful once a number closed for everyone. */
 const cricketTurns = cache(async (playerId: string, scope: StatsScope = "all", range: StatsRange = "all") => {
+  if (scope === "match") return [];
   const rows = await db.select({ config: games.config, darts: games.darts, at: games.finishedAt, position: gamePlayers.position,
     players: sql<number>`(select count(*)::int from game_players cp where cp.game_id = ${games.id})` })
     .from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
-    .where(and(eq(gamePlayers.playerId, playerId), eq(games.mode, "cricket"), scope === "all" ? undefined : eq(games.kind, scope), sinceRange(range))).orderBy(asc(games.finishedAt));
+    .where(and(eq(gamePlayers.playerId, playerId), eq(games.mode, "cricket"), statsFilter(scope, range))).orderBy(asc(games.finishedAt));
   return rows.map((g) => ({ at: g.at, turns: replay("cricket", g.config as import("./darts/modes/cricket").CricketConfig, g.players, g.darts as Dart[])
     .turns.filter((t) => t.player === g.position) }));
 });
@@ -606,7 +644,7 @@ export async function goodDarts(playerId: string, scope: StatsScope, range: Stat
   const rows = await db.select({ id: games.id, mode: games.mode, config: games.config, darts: games.darts, position: gamePlayers.position,
     players: sql<number>`(select count(*)::int from game_players cp where cp.game_id = ${games.id})` })
     .from(gamePlayers).innerJoin(games, eq(games.id, gamePlayers.gameId))
-    .where(and(eq(gamePlayers.playerId, playerId), scope === "all" ? undefined : eq(games.kind, scope), sinceRange(range)));
+    .where(and(eq(gamePlayers.playerId, playerId), statsFilter(scope, range)));
   return rows.reduce((n, g) => n + seatGoodDarts(g), 0);
 }
 
