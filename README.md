@@ -11,6 +11,7 @@ It's built for a tablet on the wall next to the board, installed to the home scr
 - **Stats**: 3-dart and first-9 averages, checkout rate, hit rate on each double, 180s/140+/100+, best leg, a board heatmap, rolling averages, personal bests per drill, achievements, and whether practice actually improves your match average.
 - **Friends**: profiles, a leaderboard, head-to-head records, and Glicko-2 ratings for ranked 501.
 - **Online**: private rooms with an invite link or a 4-letter code for up to 4 players, every dart synced live. You can add cameras and voice (LiveKit), and a phone can act as the board camera by scanning a QR code.
+- **Tournaments**: everyone against everyone, a knockout ladder, or a league that ends in one. An iPad scores, a phone films the board, and a computer puts it all on the TV with the caller and the sound of the room. Needs the small server in [`tournament-server`](tournament-server/README.md).
 - **Pub table**: score on a shared device without signing in. You enter a one-time code from your phone.
 - **Offline first**: the game in progress lives on the device, so you never lose darts. Finished games are queued and saved once you're back online.
 - **The caller**: a voiced darts caller announces every visit ("ONE HUNDRED AND EIGHTYYY!"), what you need for a checkout, busts, and game shots. Turn it on and set its volume from the speaker icon.
@@ -36,6 +37,10 @@ src/app/match/        player and format picker
 src/app/players/      player list, profiles and stats, invites
 src/app/r/[code]/     online rooms
 src/app/t/, table/    pub table scoring
+src/app/tournament/   tournament setup
+src/app/live/[id]/    a tournament's screens: scoring, camera, TV
+src/lib/tournament/   fixtures, results, connection and video (shared with the server)
+tournament-server/    the self-hosted server for live tournaments
 src/db/schema.ts      Drizzle schema
 drizzle/              SQL migrations, including Realtime authorization policies
 scripts/              caller recording script (ElevenLabs)
@@ -78,6 +83,7 @@ cp .env.example .env.local
 | `ADMIN_EMAILS` | no | Comma-separated admins. They can always sign in, invite or revoke Google addresses, rename players, and delete players who haven't saved a game |
 | `CONTACT_EMAIL` | no | Shown on `/privacy` and `/terms` as the address for questions and deletion requests |
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | no | Turn on cameras and voice in online rooms. Without them, online play works without video |
+| `TOURNAMENT_URL`, `TOURNAMENT_SECRET` | no | Turn on tournament mode. See [tournament-server](tournament-server/README.md) |
 | `ELEVENLABS_API_KEY` | no | Only needed to re-record the caller |
 
 Admins invite people from the **Invites** section of their own profile. An invite lets someone in even when `ALLOWED_EMAILS` is set. No email is sent: copy the invite message and share it yourself.
@@ -124,7 +130,7 @@ pnpm caller:generate --only good-darts --force      # re-record an existing one
 pnpm caller:generate                                # everything not recorded yet
 ```
 
-The clips are served as immutable, so if you change the voice or a line for good, bump `CALLER_VERSION` in the script and `BASE` in `src/lib/caller.ts`.
+The clips are served as immutable, so if you change the voice for good, bump `CALLER_VERSION` in the script and `BASE` in `src/lib/caller.ts`. For a single clip, add it to `REVISED` in `src/lib/caller.ts` instead.
 
 ## Scripts
 
@@ -138,6 +144,7 @@ The clips are served as immutable, so if you change the voice or a line for good
 | `pnpm db:generate` | New migration after editing `src/db/schema.ts` |
 | `pnpm db:migrate` | Apply migrations |
 | `pnpm db:studio` | Browse the database |
+| `pnpm tournament:dev` | Build and run the tournament server |
 | `pnpm caller:generate` | Record caller clips with ElevenLabs |
 
 ## Contributing

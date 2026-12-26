@@ -5,6 +5,7 @@ import { OnlineFriends } from "@/components/friends";
 import { MeChip } from "@/components/me";
 import { ResumeBanner } from "@/components/resume-banner";
 import { SyncPending } from "@/components/sync-pending";
+import { tournamentsOn } from "@/lib/tournament/server-api";
 
 /** Shared with loading.tsx, which passes the skeleton instead of the list. */
 export function HomeView({ children }: { children: ReactNode }) {
@@ -51,6 +52,16 @@ export function HomeView({ children }: { children: ReactNode }) {
           <span className="mt-2 text-lg font-medium text-dim">Private rooms with an invite link. Live scores, camera and voice.</span>
         </Link>
       </nav>
+
+      {tournamentsOn() && (
+        <Link
+          href="/tournament"
+          className="-mt-4 flex shrink-0 flex-wrap items-baseline justify-between gap-x-6 gap-y-1 rounded-[2rem] bg-brass px-7 py-6 text-ink transition active:scale-[0.99]"
+        >
+          <span className="font-display text-5xl leading-none font-extrabold tracking-tight">Tournament</span>
+          <span className="text-lg font-medium text-ink/75">Everyone against everyone, or a ladder. Live on the TV.</span>
+        </Link>
+      )}
 
       <section aria-labelledby="recent" className="pb-4">
         <div className="mb-3 flex items-baseline justify-between">

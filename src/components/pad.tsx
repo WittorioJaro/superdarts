@@ -11,6 +11,45 @@ const NUMBERS = Array.from({ length: 20 }, (_, i) => i + 1);
  */
 export const keepFocus = (e: React.PointerEvent) => e.preventDefault();
 
+/**
+ * A key can end the match or open something the moment it's touched, and the click that comes as the finger lifts would
+ * then press whatever took its place: "Confirm result" under the winning dart, say. That one click is swallowed.
+ * The next touch, anywhere, starts afresh, so a quick tap on another button still works.
+ */
+let clickSpent = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", () => void (clickSpent = false), { capture: true });
+  window.addEventListener(
+    "click",
+    (e) => {
+      if (!clickSpent || e.detail === 0) return;
+      clickSpent = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    { capture: true },
+  );
+}
+
+/**
+ * Fires a key the moment it's touched. A `click` only comes when the finger lifts, and phones drop it altogether when
+ * the next finger lands first or the tap slides a little, so quick darts went missing even though the key lit up.
+ * The click that follows a touch is ignored; one without a pointer (keyboard, screen reader) has detail 0 and still counts.
+ */
+export function onPress(action: () => void) {
+  return {
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      // Any finger counts, not just the first one down. A mouse only counts with its main button.
+      if (e.currentTarget.disabled || (e.pointerType === "mouse" && e.button !== 0)) return;
+      clickSpent = true;
+      action();
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (e.detail === 0) action();
+    },
+  };
+}
+
 /** Scoring keys reach the pad wherever focus is, even on a button. They only stand aside for text entry and open dialogs. */
 function notForPad(e: KeyboardEvent) {
   const t = e.target;
@@ -93,7 +132,7 @@ export function Pad({
         <button
           type="button"
           aria-pressed={mult === 2}
-          onClick={() => setMult((m) => (m === 2 ? 1 : 2))}
+          {...onPress(() => setMult((m) => (m === 2 ? 1 : 2)))}
           className={`${key} text-2xl sm:text-3xl ${mult === 2 ? "bg-double text-chalk" : "border-2 border-double/70 text-double"}`}
         >
           Double
@@ -101,13 +140,13 @@ export function Pad({
         <button
           type="button"
           aria-pressed={mult === 3}
-          onClick={() => setMult((m) => (m === 3 ? 1 : 3))}
+          {...onPress(() => setMult((m) => (m === 3 ? 1 : 3)))}
           className={`${key} text-2xl sm:text-3xl ${mult === 3 ? "bg-treble text-ink" : "border-2 border-treble/70 text-treble"}`}
         >
           Treble
         </button>
         {quick && (
-          <button type="button" onClick={() => hit(quick)} className={`${key} bg-brass text-2xl text-ink sm:text-3xl`}>
+          <button type="button" {...onPress(() => hit(quick))} className={`${key} bg-brass text-2xl text-ink sm:text-3xl`}>
             Hit {dartLabel(quick)}
           </button>
         )}
@@ -121,7 +160,7 @@ export function Pad({
           <button
             key={n}
             type="button"
-            onClick={() => hit({ s: n, m: mult })}
+            {...onPress(() => hit({ s: n, m: mult }))}
             aria-label={label}
             className={`${key} ${tone} ${mult > 1 ? "text-3xl sm:text-4xl" : "text-4xl"} hover:brightness-125 ${target ? "ring-3 ring-brass ring-inset" : ""}`}
           >
@@ -131,19 +170,19 @@ export function Pad({
         );
       })}
 
-      <button type="button" onClick={() => hit(MISS)} className={`${key} bg-cabinet text-xl text-dim sm:text-2xl`}>
+      <button type="button" {...onPress(() => hit(MISS))} className={`${key} bg-cabinet text-xl text-dim sm:text-2xl`}>
         Miss
       </button>
       <button
         type="button"
-        onClick={() => hit(OUTER_BULL)}
+        {...onPress(() => hit(OUTER_BULL))}
         className={`${key} bg-treble/20 text-3xl text-treble ${targets.includes(25) ? "ring-3 ring-brass ring-inset" : ""}`}
       >
         25
       </button>
       <button
         type="button"
-        onClick={() => hit(BULLSEYE)}
+        {...onPress(() => hit(BULLSEYE))}
         aria-label="Bull 50"
         className={`${key} ${onRedo ? "" : "col-span-2"} bg-double/20 text-3xl text-double ${targets.includes(25) ? "ring-3 ring-brass ring-inset" : ""}`}
       >
@@ -151,10 +190,10 @@ export function Pad({
       </button>
       <button
         type="button"
-        onClick={() => {
+        {...onPress(() => {
           onUndo();
           setMult(1);
-        }}
+        })}
         disabled={!canUndo}
         aria-label="Undo last dart"
         className={`${key} bg-cabinet text-dim`}
@@ -164,10 +203,10 @@ export function Pad({
       {onRedo && (
         <button
           type="button"
-          onClick={() => {
+          {...onPress(() => {
             onRedo();
             setMult(1);
-          }}
+          })}
           disabled={!canRedo}
           aria-label="Redo dart"
           className={`${key} bg-cabinet text-dim`}
@@ -271,7 +310,7 @@ export function TotalPad({
                 key={n}
                 type="button"
                 disabled={!canFinish(ask.total, n)}
-                onClick={() => pick({ darts: n })}
+                {...onPress(() => pick({ darts: n }))}
                 className={`${key} h-20 flex-1 bg-felt text-4xl`}
               >
                 {n}
@@ -284,13 +323,13 @@ export function TotalPad({
             {Array.from({ length: dartsLeft + 1 }, (_, n) => n)
               .filter((n) => !ask.darts || n >= 1)
               .map((n) => (
-                <button key={n} type="button" onClick={() => pick({ atDouble: n })} className={`${key} h-20 flex-1 bg-felt text-4xl`}>
+                <button key={n} type="button" {...onPress(() => pick({ atDouble: n }))} className={`${key} h-20 flex-1 bg-felt text-4xl`}>
                   {n}
                 </button>
               ))}
           </Question>
         )}
-        <button type="button" onClick={() => setAsk(null)} className="h-12 text-dim hover:text-chalk">
+        <button type="button" {...onPress(() => setAsk(null))} className="h-12 text-dim hover:text-chalk">
           Back
         </button>
       </div>
@@ -310,7 +349,7 @@ export function TotalPad({
           {onRedo && (
             <button
               type="button"
-              onClick={onRedo}
+              {...onPress(onRedo)}
               disabled={!canRedo || !!typed}
               aria-label="Redo visit"
               className={`${key} h-14 w-16 shrink-0 bg-cabinet text-dim`}
@@ -321,28 +360,28 @@ export function TotalPad({
         </span>
       </div>
       {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-        <button key={d} type="button" onClick={() => press(d)} className={`${key} bg-felt text-4xl hover:brightness-125`}>
+        <button key={d} type="button" {...onPress(() => press(d))} className={`${key} bg-felt text-4xl hover:brightness-125`}>
           {d}
         </button>
       ))}
       <button
         type="button"
-        onClick={() => (typed ? setTyped((t) => t.slice(0, -1)) : onUndo())}
+        {...onPress(() => (typed ? setTyped((t) => t.slice(0, -1)) : onUndo()))}
         disabled={!typed && !canUndo}
         aria-label={typed ? "Delete digit" : "Undo last visit"}
         className={`${key} bg-cabinet text-2xl text-dim`}
       >
         {typed ? "⌫" : "Undo"}
       </button>
-      <button type="button" onClick={() => press("0")} className={`${key} bg-felt text-4xl hover:brightness-125`}>
+      <button type="button" {...onPress(() => press("0"))} className={`${key} bg-felt text-4xl hover:brightness-125`}>
         0
       </button>
-      <button type="button" onClick={() => submit()} disabled={!valid} className={`${key} bg-chalk text-3xl text-ink`}>
+      <button type="button" {...onPress(() => submit())} disabled={!valid} className={`${key} bg-chalk text-3xl text-ink`}>
         Enter
       </button>
       <div className="col-span-3 grid grid-cols-[repeat(5,minmax(0,1fr))] gap-2">
         {[0, 26, 45, 60, 100].map((n) => (
-          <button key={n} type="button" onClick={() => submit(n)} className={`${key} min-w-0 bg-cabinet text-xl text-dim hover:text-chalk sm:text-2xl`}>
+          <button key={n} type="button" {...onPress(() => submit(n))} className={`${key} min-w-0 bg-cabinet text-xl text-dim hover:text-chalk sm:text-2xl`}>
             {n === 0 ? "No score" : n}
           </button>
         ))}
