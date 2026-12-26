@@ -130,6 +130,43 @@ describe("devices", () => {
     expect(await tv.next("signal")).toEqual({ type: "signal", from: cam.you, data: "offer" });
   });
 
+  it("turns away screens past the limit for now, but never the scorer", async () => {
+    const t = await create();
+    const score = await device(t.id, t.key, "score");
+    const { links } = await score.next("welcome");
+    const tvs = await Promise.all(Array.from({ length: 40 }, () => device(t.id, links!.tv, "tv")));
+    await Promise.all(tvs.map((tv) => tv.next("welcome")));
+    const extra = await device(t.id, links!.tv, "tv");
+    expect(await new Promise((done) => extra.socket.once("close", done))).toBe(1013);
+    await (await device(t.id, t.key, "score")).next("welcome");
+  });
+
+  it("makes room for a real device when strangers hold sockets open", async () => {
+    const t = await create();
+    const idle = Array.from({ length: 110 }, () => new WebSocket(`ws://${base}/ws`));
+    open.push(...idle);
+    let closed = 0;
+    for (const s of idle) s.on("close", () => closed++).on("error", () => {});
+    await Promise.all(idle.map((s) => new Promise((done) => s.once("open", done).once("close", done))));
+    await (await device(t.id, t.key, "score")).next("welcome");
+    await expect.poll(() => closed).toBe(11);
+  });
+
+  it("cuts off a screen that floods the server, and takes an hour of darts in one go", async () => {
+    const t = await create();
+    const score = await device(t.id, t.key, "score");
+    const { links, tournament } = await score.next("welcome");
+    const tv = await device(t.id, links!.tv, "tv");
+    await tv.next("welcome");
+    const gone = new Promise((done) => tv.socket.once("close", done));
+    for (let i = 0; i < 50; i++) tv.send({ type: "sync" });
+    expect(await gone).toBe(1008);
+    const matchId = tournament.matches[0].id;
+    score.send({ type: "op", n: 0, op: { type: "start", matchId, first: 0 } });
+    for (let i = 0; i < 200; i++) score.send({ type: "op", n: i + 1, op: { type: "throw", matchId, seq: i, dart: { s: 0, m: 0 } } });
+    for (let i = 0; i <= 200; i++) expect(await score.next("ack")).toMatchObject({ n: i, ok: true });
+  });
+
   it("carries on from the last dart after a restart, past a broken file", async () => {
     const t = await create();
     const score = await device(t.id, t.key, "score");
@@ -159,7 +196,7 @@ describe("devices", () => {
       expect(await score.next("ack")).toEqual({ type: "ack", n, ok: true });
     }
     expect((await http(path, { headers: { "X-Tournament-Key": "wrong" } })).status).toBe(403);
-    expect(await (await http(path, { headers })).json()).toMatchObject({ ownerId: OWNER, game: { id: matchId, players: [{ name: "P1" }, { name: "P2" }] } });
+    expect(await (await http(path, { headers })).json()).toMatchObject({ ownerId: OWNER, saved: false, game: { id: matchId, players: [{ name: "P1" }, { name: "P2" }] } });
     expect((await http(path, { method: "POST", headers })).status).toBe(200);
     score.send({ type: "sync" });
     expect((await score.next("snapshot")).tournament.matches[0].saved).toBe(true);

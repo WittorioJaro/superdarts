@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Dart, visitTotal } from "../darts/board";
-import { CONFLICT, applyOp, asGame, bracketOrder, champion, createTournament, playerIn, roundRobin, slotLabel, standings, upNext } from "./engine";
+import { CONFLICT, applyOp, asGame, bracketOrder, champion, createTournament, playerIn, roundRobin, scoreBySlot, slotLabel, standings, upNext } from "./engine";
 import type { Tournament, TournamentOp, TournamentSettings } from "./types";
 
 const SETTINGS: TournamentSettings = {
@@ -154,6 +154,17 @@ describe("changes", () => {
     expect(applyOp(t, { type: "walkover", matchId: "m1", winner: 1 }).ok).toBe(false);
     t = run(t, { type: "undo", matchId: "m1", seq: 2 });
     expect(applyOp(t, { type: "confirm", matchId: "m1" }).ok).toBe(false);
+  });
+
+  it("refuses to confirm over a walkover another device gave", () => {
+    const t = run(make(2, { format: "knockout" }), { type: "walkover", matchId: "m1", winner: 1 });
+    expect(applyOp(t, { type: "confirm", matchId: "m1" })).toEqual({ ok: false, error: CONFLICT });
+  });
+
+  it("shows a walkover in sets when the match is played in sets", () => {
+    const game = { mode: "x01" as const, config: { startScore: 101 as const, out: "single" as const, legs: 3, sets: 2 } };
+    const t = run(make(2, { format: "knockout", game }), { type: "walkover", matchId: "m1", winner: 1 });
+    expect(scoreBySlot(t.matches[0])).toEqual([0, 2]);
   });
 
   it("takes back a walkover, but not once a later match was played on it", () => {

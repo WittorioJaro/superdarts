@@ -132,7 +132,11 @@ function Picture({ stream, volume }: { stream: MediaStream; volume: number }) {
     };
   }, [stream]);
   useEffect(() => {
-    if (ref.current) ref.current.volume = volume;
+    const video = ref.current;
+    if (!video) return;
+    video.volume = volume;
+    // Moving the slider is the click the browser was waiting for, if it had silenced the picture.
+    video.muted = volume === 0;
   }, [volume]);
   return <video ref={ref} autoPlay playsInline aria-label="Board camera" className="absolute inset-0 h-full w-full bg-black object-contain" />;
 }

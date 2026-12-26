@@ -52,10 +52,13 @@ export function useCallerSettings(): CallerSettings {
 }
 
 export function setCallerSettings(patch: Partial<CallerSettings>) {
+  const wasOn = readSettings().on;
   settings = { ...readSettings(), ...patch };
   localStorage.setItem(KEY, JSON.stringify(settings));
   if (gain) gain.gain.value = loudness(settings.volume);
   if (!settings.on) hush();
+  // The tap that turns the caller on is also the one that may start the sound.
+  else if (!wasOn) wake();
   for (const l of listeners) l();
 }
 

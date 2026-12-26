@@ -13,6 +13,9 @@ const CONNECT_MS = 12_000;
 /** WebRTC often mends a short dropout by itself. */
 const DROPOUT_MS = 4000;
 
+/** Other devices write these, so they're only trusted to be an object; every other field is compared or handed to WebRTC, which checks it. */
+const read = <T>(data: unknown) => (typeof data === "object" && data !== null ? (data as T) : null);
+
 /** Candidates can overtake the description they belong to; they wait here until it's set. */
 function remote(pc: RTCPeerConnection) {
   let waiting: RTCIceCandidateInit[] | null = [];
@@ -34,9 +37,19 @@ function remote(pc: RTCPeerConnection) {
 /** The phone's side. Returns how to swap the picture when the lens changes, and how to stop. */
 export function sendCamera(conn: TournamentConnection, stream: MediaStream) {
   const screens = new Map<string, { sid: string; pc: RTCPeerConnection; remote: ReturnType<typeof remote> }>();
-  const drop = (id: string) => {
-    screens.get(id)?.pc.close();
-    screens.delete(id);
+  /** Given a connection, drops only that one: by the time it fails, the TV may have asked again and got a new one. */
+  const drop = (id: string, pc = screens.get(id)?.pc) => {
+    pc?.close();
+    if (screens.get(id)?.pc === pc) screens.delete(id);
+  };
+  /**
+   * A TV that left the tournament isn't filmed for any longer. If its picture still runs, only its line to the server
+   * dropped, and it keeps the picture.
+   */
+  const dropGone = () => {
+    const { connected, peers } = conn.getSnapshot();
+    if (!connected) return;
+    for (const [id, { pc }] of [...screens]) if (pc.connectionState !== "connected" && !peers.some((p) => p.id === id)) drop(id, pc);
   };
 
   async function offer(to: string, sid: string) {
@@ -45,35 +58,46 @@ export function sendCamera(conn: TournamentConnection, stream: MediaStream) {
     screens.set(to, { sid, pc, remote: remote(pc) });
     pc.onicecandidate = (e) => e.candidate && conn.signal(to, { kind: "ice", sid, candidate: e.candidate.toJSON() } satisfies ToScreen);
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" && screens.get(to)?.pc === pc) drop(to);
+      if (pc.connectionState === "failed") drop(to, pc);
+      else dropGone();
     };
     for (const track of stream.getTracks()) {
       const sender = pc.addTrack(track, stream);
       if (track.kind === "video") void tune(sender);
     }
-    await pc.setLocalDescription(await pc.createOffer());
+    try {
+      await pc.setLocalDescription(await pc.createOffer());
+    } catch {
+      return drop(to, pc);
+    }
+    if (screens.get(to)?.pc !== pc) return;
     conn.signal(to, { kind: "offer", sid, sdp: pc.localDescription!.sdp } satisfies ToScreen);
   }
 
   const off = conn.onSignal((from, data) => {
-    const m = data as ToCamera;
-    if (m.kind === "want") return void offer(from, m.sid).catch(() => drop(from));
+    const m = read<ToCamera>(data);
+    if (!m) return;
+    if (m.kind === "want") return void offer(from, m.sid);
     const screen = screens.get(from);
     if (!screen || screen.sid !== m.sid) return;
     if (m.kind === "answer") {
       void screen.remote.describe("answer", m.sdp).then(
         () => tune(screen.pc.getSenders().find((s) => s.track?.kind === "video")),
-        () => drop(from),
+        () => drop(from, screen.pc),
       );
     } else if (m.kind === "ice") screen.remote.candidate(m.candidate);
   });
 
+  const unsubscribe = conn.subscribe(dropGone);
+
   return {
     async replaceVideo(track: MediaStreamTrack) {
-      await Promise.all([...screens.values()].map((s) => s.pc.getSenders().find((x) => x.track?.kind === "video")?.replaceTrack(track)));
+      // One TV on its way out mustn't stop the others from getting the new lens.
+      await Promise.allSettled([...screens.values()].map((s) => s.pc.getSenders().find((x) => x.track?.kind === "video")?.replaceTrack(track)));
     },
     stop() {
       off();
+      unsubscribe();
       for (const id of [...screens.keys()]) drop(id);
     },
   };
@@ -133,9 +157,9 @@ export function watchCamera(conn: TournamentConnection, onStream: (stream: Media
   }
 
   const off = conn.onSignal((from, data) => {
-    const m = data as ToScreen;
+    const m = read<ToScreen>(data);
     const mine = current;
-    if (!mine || from !== mine.camera || m.sid !== mine.sid) return;
+    if (!m || !mine || from !== mine.camera || m.sid !== mine.sid) return;
     if (m.kind === "ice") return mine.remote.candidate(m.candidate);
     void (async () => {
       await mine.remote.describe("offer", m.sdp);

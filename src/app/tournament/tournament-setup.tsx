@@ -34,6 +34,9 @@ export function TournamentSetup({ players: initial, meId }: { players: GamePlaye
   const [error, setError] = useState<string | null>(null);
   const [busy, startBusy] = useTransition();
 
+  // A match for third needs two beaten semi-finalists, so at least four on the ladder.
+  const onLadder = format === "league" ? 0 : format === "knockout" ? picked.length : Math.min(qualifiers, picked.length);
+  const canThird = onLadder >= 4;
   const canRank = opts.game === "x01" && opts.startScore === 501;
   const settings: TournamentSettings = {
     format,
@@ -42,14 +45,14 @@ export function TournamentSetup({ players: initial, meId }: { players: GamePlaye
     twice: format !== "knockout" && twice,
     qualifiers,
     finalLength: format !== "league" && finalLength ? finalLength : null,
-    thirdPlace: format !== "league" && thirdPlace,
+    thirdPlace: canThird && thirdPlace,
   };
   const max = format === "knockout" ? MAX_PLAYERS : MAX_LEAGUE_PLAYERS;
   const problem = picked.length < 2 ? "Pick at least two players" : picked.length > max ? `${max} players at most` : null;
   const lineup = picked.map((id) => players.find((p) => p.id === id)!);
   let n = 0;
   const matches = problem ? 0 : fixtures({ id: "", name: "", players: lineup, settings }, () => String(n++)).matches.length;
-  const inSets = opts.game === "x01" && opts.useSets;
+  const inSets = opts.game === "x01" && opts.useSets && opts.sets > 1;
 
   function create() {
     startBusy(async () => {
@@ -147,15 +150,17 @@ export function TournamentSetup({ players: initial, meId }: { players: GamePlaye
         )}
         {format !== "league" && (
           <>
-            <Segmented
-              label="Match for third place"
-              value={thirdPlace ? "yes" : "no"}
-              onChange={(v) => setThirdPlace(v === "yes")}
-              options={[
-                { value: "no", label: "No" },
-                { value: "yes", label: "Yes" },
-              ]}
-            />
+            {canThird && (
+              <Segmented
+                label="Match for third place"
+                value={thirdPlace ? "yes" : "no"}
+                onChange={(v) => setThirdPlace(v === "yes")}
+                options={[
+                  { value: "no", label: "No" },
+                  { value: "yes", label: "Yes" },
+                ]}
+              />
+            )}
             <Segmented
               label={`Final, first to … ${inSets ? "sets" : "legs"}`}
               value={finalLength}

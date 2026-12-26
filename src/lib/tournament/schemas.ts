@@ -38,6 +38,9 @@ export const createSchema = z
   })
   .refine((c) => c.settings.format === "knockout" || c.players.length <= MAX_LEAGUE_PLAYERS, `A league takes up to ${MAX_LEAGUE_PLAYERS} players.`);
 
+/** Tournament ids and link keys, as the server makes them. */
+export const tokenSchema = z.string().regex(/^[\w-]{1,128}$/);
+
 const matchId = z.uuid();
 const slot = z.union([z.literal(0), z.literal(1)]);
 const seq = z.number().int().min(0).max(5000);

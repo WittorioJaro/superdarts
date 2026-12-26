@@ -149,6 +149,47 @@ describe("scoring over a bad connection", () => {
     expect(socket().ops()).toHaveLength(1);
   });
 
+  it("shows nothing built on a dart another device got in first, even before the server says so", () => {
+    socket().onclose();
+    conn.do(dart(0, 1));
+    conn.do(dart(1, 2));
+    const other = applyOp(truth, dart(0, 9));
+    if (other.ok) truth = other.tournament;
+    vi.advanceTimersByTime(1000);
+    join();
+    expect(shown()).toEqual([9]);
+  });
+
+  it("keeps waiting darts when the link is refused", () => {
+    conn.do(dart(0, 1));
+    socket().say({ type: "denied", error: "Bad link" });
+    expect(conn.getSnapshot().denied).toBe("Bad link");
+    expect(storage.size).toBe(1);
+    stop();
+    begin();
+    join();
+    expect(shown()).toEqual([1]);
+  });
+
+  it("gives up on a connection that never gets through", () => {
+    socket().onclose();
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.all).toHaveLength(2);
+    vi.advanceTimersByTime(8000 + 1000);
+    expect(FakeSocket.all).toHaveLength(3);
+  });
+
+  it("starts again at once when the network changes halfway through connecting", () => {
+    socket().onclose();
+    vi.advanceTimersByTime(500);
+    window.dispatchEvent(new Event("online"));
+    expect(FakeSocket.all).toHaveLength(3);
+    join();
+    vi.advanceTimersByTime(10_000);
+    expect(FakeSocket.all).toHaveLength(3);
+    expect(conn.getSnapshot().connected).toBe(true);
+  });
+
   it("asks for everything after missing an update", () => {
     socket().say({ type: "update", rev: truth.rev + 5, activeId: null, match: truth.matches[0] });
     expect(socket().sent.at(-1)).toEqual({ type: "sync" });

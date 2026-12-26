@@ -9,7 +9,7 @@ import { players } from "@/db/schema";
 import { getCurrentPlayer } from "@/lib/auth";
 import { persistGame, type SaveResult } from "@/lib/persist-game";
 import { revalidateGameData } from "@/lib/revalidate-data";
-import { nameSchema, playerIdsSchema, settingsSchema } from "@/lib/tournament/schemas";
+import { nameSchema, playerIdsSchema, settingsSchema, tokenSchema } from "@/lib/tournament/schemas";
 import { finishedMatch, markMatchSaved, postTournament, removeTournament } from "@/lib/tournament/server-api";
 import type { TournamentSettings, TournamentSummary } from "@/lib/tournament/types";
 
@@ -49,13 +49,15 @@ export async function createTournament(input: {
 
 export async function deleteTournament(id: string): Promise<Result> {
   const me = await getCurrentPlayer();
-  const res = await removeTournament(String(id), me.id);
+  const parsed = tokenSchema.safeParse(id);
+  if (!parsed.success) return { ok: false, error: "That tournament doesn't exist any more." };
+  const res = await removeTournament(parsed.data, me.id);
   if (!res.ok) return res;
   revalidatePath("/tournament");
   return { ok: true };
 }
 
-const saveInput = z.object({ id: z.string().min(1).max(64), key: z.string().min(1).max(128), matchId: z.uuid() });
+const saveInput = z.object({ id: tokenSchema, key: tokenSchema, matchId: z.uuid() });
 
 /**
  * Puts a finished match in the players' stats. The scoring iPad may not be signed in: its key proves it's the scorer,
@@ -67,7 +69,8 @@ export async function saveTournamentMatch(input: { id: string; key: string; matc
   const { id, key, matchId } = parsed.data;
   const res = await finishedMatch(id, matchId, key);
   if (!res.ok) return res;
-  const { game, ownerId } = res.data;
+  const { game, ownerId, saved: already } = res.data;
+  if (already) return { ok: true };
   const saved = await persistGame(
     { id: game.id, kind: "match", mode: game.mode, config: game.config, ranked: game.ranked, playerIds: game.players.map((p) => p.id), darts: game.darts, startedAt: game.startedAt },
     ownerId,

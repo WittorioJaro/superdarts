@@ -12,6 +12,26 @@ const NUMBERS = Array.from({ length: 20 }, (_, i) => i + 1);
 export const keepFocus = (e: React.PointerEvent) => e.preventDefault();
 
 /**
+ * A key can end the match or open something the moment it's touched, and the click that comes as the finger lifts would
+ * then press whatever took its place: "Confirm result" under the winning dart, say. That one click is swallowed.
+ * The next touch, anywhere, starts afresh, so a quick tap on another button still works.
+ */
+let clickSpent = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", () => void (clickSpent = false), { capture: true });
+  window.addEventListener(
+    "click",
+    (e) => {
+      if (!clickSpent || e.detail === 0) return;
+      clickSpent = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    { capture: true },
+  );
+}
+
+/**
  * Fires a key the moment it's touched. A `click` only comes when the finger lifts, and phones drop it altogether when
  * the next finger lands first or the tap slides a little, so quick darts went missing even though the key lit up.
  * The click that follows a touch is ignored; one without a pointer (keyboard, screen reader) has detail 0 and still counts.
@@ -21,6 +41,7 @@ export function onPress(action: () => void) {
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       // Any finger counts, not just the first one down. A mouse only counts with its main button.
       if (e.currentTarget.disabled || (e.pointerType === "mouse" && e.button !== 0)) return;
+      clickSpent = true;
       action();
     },
     onClick: (e: React.MouseEvent<HTMLButtonElement>) => {

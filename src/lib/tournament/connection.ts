@@ -5,6 +5,8 @@ const RETRY_MS = [500, 1000, 2000, 5000, 10_000];
 const PING_MS = 20_000;
 /** A sleeping iPad's socket can look open and be long gone. No answer in this time and it's replaced. */
 const PONG_MS = 5000;
+/** Nor may a new one take longer than this to let us in; the browser itself waits a minute or more. */
+const WELCOME_MS = 8000;
 
 export interface ConnectionView {
   /** With this device's changes on top, before the server has confirmed them. Null until the first connection. */
@@ -39,6 +41,7 @@ export class TournamentConnection {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private pongTimer: ReturnType<typeof setTimeout> | undefined;
+  private welcomeTimer: ReturnType<typeof setTimeout> | undefined;
   private listeners = new Set<() => void>();
   private signals = new Set<SignalListener>();
   private view: ConnectionView = { tournament: null, connected: false, peers: [], links: null, ice: [], pending: 0, error: null, denied: null };
@@ -60,7 +63,9 @@ export class TournamentConnection {
     for (const op of this.queue) {
       if (!tournament) break;
       const r = applyOp(tournament, op);
-      if (r.ok) tournament = r.tournament;
+      // The rest was made on top of this one and goes with it once the server refuses it.
+      if (!r.ok) break;
+      tournament = r.tournament;
     }
     this.view = { ...this.view, ...patch, tournament, pending: this.queue.length };
     for (const l of this.listeners) l();
@@ -107,6 +112,7 @@ export class TournamentConnection {
   private receive(message: ServerMessage) {
     switch (message.type) {
       case "welcome":
+        clearTimeout(this.welcomeTimer);
         this.attempts = 0;
         this.inFlight = null;
         this.confirmed = message.tournament;
@@ -114,7 +120,7 @@ export class TournamentConnection {
         this.publish({ connected: true, peers: message.peers.filter((p) => p.id !== message.you), links: message.links, ice: message.ice });
         return this.pump();
       case "denied":
-        this.setQueue([]);
+        // Darts still waiting stay on the device, in case only the link was wrong.
         this.stop();
         return this.publish({ denied: message.error, connected: false });
       case "snapshot":
@@ -154,6 +160,7 @@ export class TournamentConnection {
     this.retryTimer = undefined;
     const socket = new WebSocket(this.options.url);
     this.socket = socket;
+    this.welcomeTimer = setTimeout(() => this.lost(), WELCOME_MS);
     socket.onopen = () => this.send({ type: "hello", id: this.options.id, key: this.options.key, as: this.options.as });
     socket.onmessage = (e) => {
       if (socket === this.socket) this.receive(JSON.parse(String(e.data)) as ServerMessage);
@@ -175,6 +182,7 @@ export class TournamentConnection {
     const socket = this.socket;
     this.socket = null;
     this.inFlight = null;
+    clearTimeout(this.welcomeTimer);
     clearTimeout(this.pongTimer);
     this.pongTimer = undefined;
     socket?.close();
@@ -192,6 +200,13 @@ export class TournamentConnection {
     else this.ping();
   };
 
+  /** An attempt begun on the old network won't finish on the new one. */
+  private online = () => {
+    if (this.view.connected || this.retryTimer) return this.back();
+    this.drop();
+    this.connect();
+  };
+
   start = () => {
     this.active = true;
     if (this.options.as === "score") {
@@ -203,7 +218,7 @@ export class TournamentConnection {
     }
     this.connect();
     this.pingTimer = setInterval(this.ping, PING_MS);
-    window.addEventListener("online", this.back);
+    window.addEventListener("online", this.online);
     window.addEventListener("focus", this.back);
     document.addEventListener("visibilitychange", this.back);
     return this.stop;
@@ -214,7 +229,7 @@ export class TournamentConnection {
     clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
     this.retryTimer = undefined;
-    window.removeEventListener("online", this.back);
+    window.removeEventListener("online", this.online);
     window.removeEventListener("focus", this.back);
     document.removeEventListener("visibilitychange", this.back);
     this.drop();

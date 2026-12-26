@@ -129,6 +129,15 @@ describe("getting the sound back", () => {
     expect(latest().state).toBe("running");
   });
 
+  it("starts the sound with the tap that turns the caller on", async () => {
+    caller.setCallerSettings({ on: false });
+    tap();
+    expect(FakeContext.all).toHaveLength(0);
+    caller.setCallerSettings({ on: true });
+    await flush();
+    expect(latest().state).toBe("running");
+  });
+
   it("still plays after coming back untouched, for a screen nobody taps", async () => {
     tap();
     await flush();

@@ -124,8 +124,10 @@ function legsBySlot(m: TournamentMatch): [number, number] {
 
 /** The score as it's read out, in slot order: sets when the match is played in sets, legs otherwise. */
 export function scoreBySlot(m: TournamentMatch): [number, number] {
+  const sets = m.game.mode === "x01" ? m.game.config.sets : 1;
+  if (sets > 1 && m.result?.walkover) return m.result.winner === 0 ? [sets, 0] : [0, sets];
   const s = matchState(m);
-  if (!m.result?.walkover && m.game.mode === "x01" && m.game.config.sets > 1 && "setsWon" in s) return [s.setsWon[seat(m, 0)], s.setsWon[seat(m, 1)]];
+  if (sets > 1 && "setsWon" in s) return [s.setsWon[seat(m, 0)], s.setsWon[seat(m, 1)]];
   return legsBySlot(m);
 }
 
@@ -288,7 +290,7 @@ export function applyOp(t: Tournament, op: TournamentOp, now = new Date()): OpRe
       if (op.seq !== m.darts.length - 1) return no(CONFLICT);
       return change({ darts: m.darts.slice(0, -1) });
     case "confirm": {
-      if (m.result) return same;
+      if (m.result) return m.result.walkover ? no(CONFLICT) : same;
       const { finished, winner } = matchState(m);
       if (!active || !finished || winner === null) return no("The match isn't over yet.");
       return change({ result: { winner: seat(m, winner), walkover: false } }, null);

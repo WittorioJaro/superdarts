@@ -18,8 +18,16 @@ export interface ServerOptions {
 }
 
 const MAX_BODY = 64 * 1024;
+/** Cameras and screens on one tournament. The scorer always gets in. */
 const MAX_DEVICES = 40;
-const HELLO_MS = 10_000;
+const HELLO_MS = 5000;
+/** Anyone can open a socket, so those that haven't shown a key yet are few, and the oldest makes way. */
+const MAX_STRANGERS = 100;
+/** What a device may send: a store that refills. An iPad catching up after an hour offline stays well inside it. */
+const ALLOWANCE = 300;
+const REFILL_PER_S = 100;
+/** A sync answers with the whole tournament and a signal lands on someone's phone, so they cost more. */
+const COST: Partial<Record<string, number>> = { sync: 20, signal: 3 };
 const HEARTBEAT_MS = 30_000;
 const DEFAULT_ICE: RTCIceServer[] = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
 
@@ -97,7 +105,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
       if (!match) return reply(404, { error: "That match isn't in this tournament." });
       if (req.method === "GET") {
         const game = match.result && !match.result.walkover ? asGame(record.tournament, match) : null;
-        return game ? reply(200, { ownerId: record.ownerId, game }) : reply(409, { error: "That match has nothing to save." });
+        return game ? reply(200, { ownerId: record.ownerId, game, saved: match.saved }) : reply(409, { error: "That match has nothing to save." });
       }
       if (req.method === "POST") {
         if (!match.result) return reply(409, { error: "That match isn't over." });
@@ -122,11 +130,27 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
 
   const wss = new WebSocketServer({ server: http, path: "/ws", maxPayload: MAX_BODY });
   const alive = new WeakSet<WebSocket>();
+  const strangers = new Set<WebSocket>();
 
   wss.on("connection", (socket) => {
     let device: Device | null = null;
     let tournamentId = "";
     alive.add(socket);
+    strangers.add(socket);
+    if (strangers.size > MAX_STRANGERS) {
+      const [oldest] = strangers;
+      strangers.delete(oldest);
+      oldest.terminate();
+    }
+    let allowance = ALLOWANCE;
+    let spentAt = performance.now();
+    /** False once the socket has sent more than any real device would. */
+    const spend = (cost: number) => {
+      const now = performance.now();
+      allowance = Math.min(ALLOWANCE, allowance + ((now - spentAt) / 1000) * REFILL_PER_S) - cost;
+      spentAt = now;
+      return allowance >= 0;
+    };
     socket.on("pong", () => alive.add(socket));
     socket.on("error", () => socket.terminate());
     const deny = (error: string) => {
@@ -140,8 +164,10 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
       // The scorer's key opens every door; the others only their own.
       if (!record || !(matches(key, record.keys.score) || matches(key, record.keys[as]))) return deny("This link doesn't work any more. Get a new one from the scoring screen.");
       const room = rooms.get(id) ?? new Map<string, Device>();
-      if (room.size >= MAX_DEVICES) return deny("Too many screens are open on this tournament.");
+      // Not a denial: the link is fine, so the device keeps trying until there's room.
+      if (as !== "score" && [...room.values()].filter((d) => d.as !== "score").length >= MAX_DEVICES) return socket.close(1013, "Too many screens");
       clearTimeout(waiting);
+      strangers.delete(socket);
       device = { id: randomUUID(), as, socket };
       tournamentId = id;
       room.set(device.id, device);
@@ -152,6 +178,8 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
     }
 
     socket.on("message", (raw) => {
+      if (socket.readyState !== socket.OPEN) return;
+      if (!spend(1)) return socket.close(1008, "Too many messages");
       let json: unknown;
       try {
         json = JSON.parse(String(raw));
@@ -166,6 +194,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
         return;
       }
       const message = parsed.data;
+      if (!spend((COST[message.type] ?? 1) - 1)) return socket.close(1008, "Too many messages");
       if (message.type === "ping") return send(socket, { type: "pong" });
       if (message.type === "hello") {
         if (!device) hello(message.id, message.key, message.as);
@@ -197,6 +226,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
 
     socket.on("close", () => {
       clearTimeout(waiting);
+      strangers.delete(socket);
       const room = rooms.get(tournamentId);
       if (!device || !room) return;
       room.delete(device.id);

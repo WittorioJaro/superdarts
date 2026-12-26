@@ -64,7 +64,17 @@ export function DevicesButton({
 
 function DeviceLink({ title, hint, on, path }: { title: string; hint: string; on: boolean; path: string | null }) {
   const [copied, setCopied] = useState(false);
+  const [byHand, setByHand] = useState(false);
   const link = path && `${window.location.origin}${path}`;
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return setByHand(true); // Older iPadOS, or no permission: show the link instead.
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
   return (
     <div className="flex flex-col gap-3 rounded-2xl bg-ink p-4">
       <h3 className="flex items-center justify-between text-lg font-semibold">
@@ -78,20 +88,14 @@ function DeviceLink({ title, hint, on, path }: { title: string; hint: string; on
         <p className="text-dim">Waiting for the tournament server…</p>
       )}
       <p className="text-sm text-dim">{hint}</p>
-      {link && (
-        <button
-          type="button"
-          onClick={() =>
-            void navigator.clipboard.writeText(link).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 2000);
-            })
-          }
-          className="h-11 rounded-xl bg-felt font-semibold hover:bg-wire"
-        >
-          {copied ? "Copied" : "Copy link"}
-        </button>
-      )}
+      {link &&
+        (byHand ? (
+          <input readOnly autoFocus value={link} aria-label={`Link, ${title}`} onFocus={(e) => e.target.select()} className="h-11 rounded-xl bg-felt px-3 text-base" />
+        ) : (
+          <button type="button" onClick={() => void copy(link)} className="h-11 rounded-xl bg-felt font-semibold hover:bg-wire">
+            {copied ? "Copied" : "Copy link"}
+          </button>
+        ))}
     </div>
   );
 }

@@ -40,6 +40,6 @@ export const removeTournament = (id: string, ownerId: string) =>
 
 const matchPath = (id: string, matchId: string) => `/tournaments/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}`;
 export const finishedMatch = (id: string, matchId: string, key: string) =>
-  call<{ ownerId: string; game: ActiveGame }>(matchPath(id, matchId), { headers: { "X-Tournament-Key": key } });
+  call<{ ownerId: string; game: ActiveGame; saved: boolean }>(matchPath(id, matchId), { headers: { "X-Tournament-Key": key } });
 export const markMatchSaved = (id: string, matchId: string, key: string) =>
   call<object>(matchPath(id, matchId), { method: "POST", headers: { "X-Tournament-Key": key } });
