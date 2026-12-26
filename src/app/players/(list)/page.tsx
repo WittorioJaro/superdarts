@@ -21,7 +21,7 @@ export default async function PlayersPage({ searchParams }: PageProps<"/players"
               <div className="flex items-center gap-3">
                 <Avatar name={r.name} color={r.color} url={r.avatarUrl} size={40} />
                 <span className="min-w-0">
-                  <Link href={`/players/${r.playerId}`} className="block truncate text-lg font-semibold hover:underline">
+                  <Link href={`/players/${r.playerId}?scope=match&range=${range}`} className="block truncate text-lg font-semibold hover:underline">
                     {r.name}
                     {r.playerId === me.id && <span className="ml-2 text-sm font-normal text-dim">you</span>}
                   </Link>

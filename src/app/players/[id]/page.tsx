@@ -110,7 +110,7 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
         {(
           [
             ["all", "All games"],
-            ["match", "Matches"],
+            ["match", "Competitive X01"],
             ["practice", "Practice"],
           ] as const
         ).map(([v, label]) => (
@@ -131,6 +131,11 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
         ))}
       </nav>
 
+      <p className="text-sm text-dim">
+        {scope === "match" ? "Completed X01 matches between people, as on the leaderboard."
+          : scope === "all" ? "Scoring includes X01 and free throw, including practice, bots and stopped games. Wins count completed human X01 matches."
+          : "Practice sessions only. First 9 uses X01 legs."}
+      </p>
       <Suspense fallback={<ProfileStatsSkeleton />}>
         <ProfileStats playerId={player.id} scope={scope} range={range} target={target} link={link} />
       </Suspense>
@@ -168,14 +173,14 @@ async function ProfileStats({
 }) {
   const [stats, practice, recent, rating, awards, targets, spread, weeks, fade] = await Promise.all([
     playerStats(playerId, scope, range),
-    practiceHistory(playerId),
-    recentGames(playerId, 10),
+    scope === "match" ? [] : practiceHistory(playerId, range),
+    recentGames(playerId, 10, scope, range),
     ratings(playerId),
     achievements(playerId),
-    practiceTargets(playerId),
+    scope === "match" ? [] : practiceTargets(playerId, range),
     targetSpread(playerId, target, range),
     practiceVsMatch(playerId),
-    fatigue(playerId),
+    fatigue(playerId, scope, range),
   ]);
   const s = stats.scoring;
 
@@ -183,14 +188,14 @@ async function ProfileStats({
     <>
       <section aria-label="Headline numbers" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile label="3-dart average" value={fmtAvg(s.darts ? s.average : null)} hero />
-        <Tile label="First 9 average" value={fmtAvg(s.darts ? s.first9 : null)} />
+        <Tile label="First 9 average" value={fmtAvg(s.first9)} />
         <Tile
-          label="Checkout rate"
+          label="Double-out rate"
           value={s.checkoutAttempts ? fmtPct(s.checkoutPct) : "–"}
           note={s.checkoutAttempts ? `${s.checkouts} of ${s.checkoutAttempts} darts at a double` : undefined}
         />
         <Tile
-          label="Matches won"
+          label="X01 matches won"
           value={stats.matches.played ? `${stats.matches.won}/${stats.matches.played}` : "–"}
           note={stats.matches.legsPlayed ? `${stats.matches.legsWon} of ${stats.matches.legsPlayed} legs` : undefined}
         >
@@ -207,7 +212,7 @@ async function ProfileStats({
       </section>
 
       <Section title="Average per game">
-        <AverageTrend points={stats.averages.filter((a) => scope === "all" || a.kind === scope)} />
+        <AverageTrend points={stats.averages} />
       </Section>
 
       <Section title="Scoring">
@@ -216,24 +221,14 @@ async function ProfileStats({
           <Num label="140+" value={s.n140} />
           <Num label="100+" value={s.n100} />
           <Num label="60+" value={s.n60} />
-          <Num label="Highest visit" value={s.highest || "–"} />
+          <Num label="Highest visit" value={s.visits ? s.highest : "–"} />
           <Num label="Highest checkout" value={s.highestCheckout || "–"} />
           <Num label="Best 501 leg" value={s.bestLeg ? `${s.bestLeg} darts` : "–"} />
           <Num label="Darts in X01 and free throw" value={s.darts.toLocaleString("en-GB")} />
-          <Num label="Darts per leg won" value={s.dartsPerLeg ? s.dartsPerLeg.toFixed(1) : "–"} />
+          <Num label="Darts per 501 leg won" value={s.dartsPerLeg ? s.dartsPerLeg.toFixed(1) : "–"} />
           <Num label="Cricket marks per round" value={stats.cricket.mpr !== null ? stats.cricket.mpr.toFixed(2) : "–"} />
           <Num label="Good darts (26s)" value={stats.goodDarts} />
         </dl>
-      </Section>
-
-      {rating.length > 0 && (
-        <Section title="Rating">
-          <RatingChart points={rating} />
-        </Section>
-      )}
-
-      <Section title="Achievements">
-        <Achievements items={awards} />
       </Section>
 
       <div className="grid gap-8 lg:grid-cols-[1fr_1fr]">
@@ -245,7 +240,7 @@ async function ProfileStats({
         </Section>
       </div>
 
-      <Section title="Where the misses go">
+      {scope !== "match" && <Section title="Where the misses go">
         {targets.length === 0 ? (
           <p className="text-dim">Throw a round of target practice and this shows which way your misses drift.</p>
         ) : (
@@ -278,23 +273,33 @@ async function ProfileStats({
             )}
           </div>
         )}
+      </Section>}
+
+      <Section title="Over a session">
+        <SessionFade buckets={fade} />
       </Section>
 
-      <div className="grid gap-8 lg:grid-cols-[1.4fr_1fr]">
-        <Section title="Practice and matches">
-          <PracticeVsMatch weeks={weeks} />
-        </Section>
-        <Section title="Over a session">
-          <SessionFade buckets={fade} />
-        </Section>
-      </div>
-
-      <Section title="Practice">
+      {scope !== "match" && <Section title="Practice">
         <PracticeCards sessions={practice} />
-      </Section>
+      </Section>}
 
       <Section title="Recent games">
         <RecentGames games={recent} me={playerId} />
+      </Section>
+
+      <h2 className="border-t border-wire pt-8 text-xl font-semibold">Player history · independent of filters</h2>
+      {rating.length > 0 && (
+        <Section title="Rating">
+          <RatingChart points={rating} />
+        </Section>
+      )}
+
+      <Section title="Achievements">
+        <Achievements items={awards} />
+      </Section>
+
+      <Section title="Practice and matches · last 26 weeks">
+        <PracticeVsMatch weeks={weeks} />
       </Section>
     </>
   );

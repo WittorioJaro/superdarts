@@ -6,13 +6,16 @@ export interface StatTurn {
   checkout: boolean;
   startScore: number | null;
   visit: number;
+  /** Individual scores are needed only when a short visit moves dart nine inside a later visit. */
+  scores?: number[] | null;
+  doubleOut?: boolean;
   /** Identifies the leg across games, e.g. `${gameId}:${leg}`. */
   legKey: string;
 }
 
 export interface ScoringStats {
   average: number;
-  first9: number;
+  first9: number | null;
   darts: number;
   visits: number;
   highest: number;
@@ -34,9 +37,10 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
   let darts = 0;
   let f9Points = 0;
   let f9Darts = 0;
+  let exact = true;
   const s: ScoringStats = {
     average: 0,
-    first9: 0,
+    first9: null,
     darts: 0,
     visits: turns.length,
     highest: 0,
@@ -57,20 +61,25 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
     const scored = t.bust ? 0 : t.points;
     points += scored;
     darts += t.darts;
-    if (t.visit < 3) {
-      f9Points += scored;
-      f9Darts += t.darts;
+    // Callers supply visits in throw order within each leg. Free throw has no start score.
+    const leg = legDarts.get(t.legKey) ?? { darts: 0, start: null, won: false };
+    if (t.startScore !== null && leg.darts < 9) {
+      const used = Math.min(t.darts, 9 - leg.darts);
+      f9Darts += used;
+      if (used === t.darts || t.bust) f9Points += scored;
+      else if (t.scores && t.scores.length >= used) {
+        f9Points += t.scores.slice(0, used).reduce((sum, score) => sum + score, 0);
+      } else exact = false;
     }
     s.highest = Math.max(s.highest, scored);
     if (scored === 180) s.n180++;
-    else if (scored >= 140) s.n140++;
-    else if (scored >= 100) s.n100++;
-    else if (scored >= 60) s.n60++;
+    if (scored >= 140) s.n140++;
+    if (scored >= 100) s.n100++;
+    if (scored >= 60) s.n60++;
     if (t.checkout) {
-      s.checkouts++;
+      if (t.doubleOut !== false) s.checkouts++;
       s.highestCheckout = Math.max(s.highestCheckout, t.startScore ?? scored);
     }
-    const leg = legDarts.get(t.legKey) ?? { darts: 0, start: null, won: false };
     leg.darts += t.darts;
     if (t.visit === 0) leg.start = t.startScore;
     leg.won ||= t.checkout;
@@ -85,9 +94,14 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
   s.dartsPerLeg = won501.length ? won501.reduce((n, leg) => n + leg.darts, 0) / won501.length : null;
   s.darts = darts;
   s.average = darts ? (points / darts) * 3 : 0;
-  s.first9 = f9Darts ? (f9Points / f9Darts) * 3 : 0;
+  s.first9 = exact && f9Darts ? (f9Points / f9Darts) * 3 : null;
   s.checkoutPct = checkoutAttempts ? (s.checkouts / checkoutAttempts) * 100 : 0;
   return s;
+}
+
+export function weightedAverage(games: { points: number; darts: number }[]) {
+  const darts = games.reduce((n, g) => n + g.darts, 0);
+  return darts ? games.reduce((n, g) => n + g.points, 0) * 3 / darts : null;
 }
 
 export function fmtAvg(n: number | null | undefined) {

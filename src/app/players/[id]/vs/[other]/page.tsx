@@ -17,7 +17,7 @@ export default async function HeadToHeadPage({ params }: PageProps<"/players/[id
   const rows: { label: string; a: string; b: string; better: "higher" | "lower" | null; av: number; bv: number }[] = [
     { label: "Average", a: fmtAvg(h.a.average), b: fmtAvg(h.b.average), better: "higher", av: h.a.average ?? 0, bv: h.b.average ?? 0 },
     {
-      label: "Checkout rate",
+      label: "Double-out rate",
       a: h.a.checkoutPct !== null ? fmtPct(h.a.checkoutPct) : "–",
       b: h.b.checkoutPct !== null ? fmtPct(h.b.checkoutPct) : "–",
       better: "higher",
@@ -39,8 +39,8 @@ export default async function HeadToHeadPage({ params }: PageProps<"/players/[id
         </div>
         <p className="text-center text-lg text-dim">
           {h.matches === 0
-            ? "No matches between you yet."
-            : `${h.matches} ${h.matches === 1 ? "match" : "matches"}${leader && h.streak ? `. ${leader.name.split(" ")[0]} has won the last ${h.streak.count}` : ""}.`}
+            ? "No completed human X01 matches together yet."
+            : `${h.matches} ${h.matches === 1 ? "completed X01 match" : "completed X01 matches"}${leader && h.streak ? `. ${leader.name.split(" ")[0]} has won the last ${h.streak.count}` : ""}.`}
         </p>
       </header>
 
