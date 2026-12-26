@@ -40,3 +40,16 @@ it("leaves first nine unavailable for free throw or a total split at dart nine",
     [visitTotal(81), { s: 20, m: 3 }, visitTotal(0), visitTotal(20)]);
   expect(playerStats(state, 0).first9).toBeNull();
 });
+
+it("skips impossible double attempts but allows no-score busts", () => {
+  const c = { ...config, startScore: 170 };
+  const state = x01Init(c, 1);
+  expect(visitTotalNeeds(state, c, 45).atDouble).toBe(false);
+  expect(visitTotalNeeds(state, c, 0).atDouble).toBe(true);
+  expect(buildRecords("x01", c, ["p"], [visitTotal(45, { atDouble: 2 })]).turns[0].atDouble).toBe(0);
+});
+
+it.each(["single", "master"] as const)("keeps %s finishes separate from doubles", (out) => {
+  const state = replay("x01", { ...config, startScore: 101, out }, 1, [visitTotal(101)]);
+  expect(playerStats(state, 0, false)).toMatchObject({ highestCheckout: 101, checkouts: 0, checkoutAttempts: 0 });
+});

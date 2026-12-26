@@ -37,7 +37,6 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
   let darts = 0;
   let f9Points = 0;
   let f9Darts = 0;
-  let exact = true;
   const s: ScoringStats = {
     average: 0,
     first9: null,
@@ -55,21 +54,21 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
     bestLeg: null,
     dartsPerLeg: null,
   };
-  const legDarts = new Map<string, { darts: number; start: number | null; won: boolean }>();
+  const legDarts = new Map<string, { darts: number; start: number | null; won: boolean; earlyPoints: number | null; earlyDarts: number }>();
 
   for (const t of turns) {
     const scored = t.bust ? 0 : t.points;
     points += scored;
     darts += t.darts;
     // Callers supply visits in throw order within each leg. Free throw has no start score.
-    const leg = legDarts.get(t.legKey) ?? { darts: 0, start: null, won: false };
-    if (t.startScore !== null && leg.darts < 9) {
+    const leg = legDarts.get(t.legKey) ?? { darts: 0, start: null, won: false, earlyPoints: 0, earlyDarts: 0 };
+    if (t.startScore !== null && leg.darts < 9 && leg.earlyPoints !== null) {
       const used = Math.min(t.darts, 9 - leg.darts);
-      f9Darts += used;
-      if (used === t.darts || t.bust) f9Points += scored;
+      leg.earlyDarts += used;
+      if (used === t.darts || t.bust) leg.earlyPoints += scored;
       else if (t.scores && t.scores.length >= used) {
-        f9Points += t.scores.slice(0, used).reduce((sum, score) => sum + score, 0);
-      } else exact = false;
+        leg.earlyPoints += t.scores.slice(0, used).reduce((sum, score) => sum + score, 0);
+      } else leg.earlyPoints = null;
     }
     s.highest = Math.max(s.highest, scored);
     if (scored === 180) s.n180++;
@@ -87,6 +86,10 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
   }
 
   for (const leg of legDarts.values()) {
+    if (leg.earlyPoints !== null) {
+      f9Points += leg.earlyPoints;
+      f9Darts += leg.earlyDarts;
+    }
     if (leg.won && leg.start === 501 && (s.bestLeg === null || leg.darts < s.bestLeg)) s.bestLeg = leg.darts;
   }
 
@@ -94,7 +97,7 @@ export function scoringStats(turns: StatTurn[], checkoutAttempts: number): Scori
   s.dartsPerLeg = won501.length ? won501.reduce((n, leg) => n + leg.darts, 0) / won501.length : null;
   s.darts = darts;
   s.average = darts ? (points / darts) * 3 : 0;
-  s.first9 = exact && f9Darts ? (f9Points / f9Darts) * 3 : null;
+  s.first9 = f9Darts ? (f9Points / f9Darts) * 3 : null;
   s.checkoutPct = checkoutAttempts ? (s.checkouts / checkoutAttempts) * 100 : 0;
   return s;
 }

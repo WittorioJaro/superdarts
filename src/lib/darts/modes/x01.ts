@@ -147,7 +147,7 @@ export function visitTotalNeeds(state: X01State, config: X01Config, total: numbe
   const remaining = liveRemaining(state, state.current);
   // A missed double can occur before a bust or after one or two setup darts.
   const finishes = total === remaining && isCheckoutPossible(remaining, 3, config.out);
-  return { darts: finishes, atDouble: config.out === "double" && isCheckoutPossible(remaining, 3, "double") };
+  return { darts: finishes, atDouble: config.out === "double" && (total === 0 || remaining - total <= 50) && isCheckoutPossible(remaining, 3, "double") };
 }
 
 function applyVisitTotal(state: X01State, dart: Dart, config: X01Config) {
@@ -159,7 +159,8 @@ function applyVisitTotal(state: X01State, dart: Dart, config: X01Config) {
   const finishes = after === 0 && isCheckoutPossible(before, v.darts, config.out);
   const turn = openTurn(state, { set: state.set, leg: state.leg, startScore: before });
   // Unknown landings and double targets stay unknown; records omit this entry from darts rows.
-  const attempts = config.out === "double" ? Math.max(v.atDouble, finishes ? 1 : 0) : 0;
+  const attempts = config.out === "double" && (v.total === 0 || after <= 50) && isCheckoutPossible(before, v.darts, "double")
+    ? Math.max(v.atDouble, finishes ? 1 : 0) : 0;
   turn.darts.push({ ...scored(dart), v: { ...v, atDouble: attempts }, score: v.total });
   state.event = null;
   if (after < 0 || (after === 1 && config.out !== "single") || (after === 0 && !finishes)) {

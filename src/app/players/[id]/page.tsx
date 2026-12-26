@@ -178,7 +178,7 @@ async function ProfileStats({
     ratings(playerId),
     achievements(playerId),
     scope === "match" ? [] : practiceTargets(playerId, range),
-    targetSpread(playerId, target, range),
+    scope === "match" ? null : targetSpread(playerId, target, range),
     practiceVsMatch(playerId),
     fatigue(playerId, scope, range),
   ]);
@@ -188,7 +188,7 @@ async function ProfileStats({
     <>
       <section aria-label="Headline numbers" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile label="3-dart average" value={fmtAvg(s.darts ? s.average : null)} hero />
-        <Tile label="First 9 average" value={fmtAvg(s.first9)} />
+        <Tile label="First 9 average" value={fmtAvg(s.first9)} note="Measurable X01 legs" />
         <Tile
           label="Double-out rate"
           value={s.checkoutAttempts ? fmtPct(s.checkoutPct) : "–"}
@@ -240,7 +240,7 @@ async function ProfileStats({
         </Section>
       </div>
 
-      {scope !== "match" && <Section title="Where the misses go">
+      {spread && <Section title="Where the misses go">
         {targets.length === 0 ? (
           <p className="text-dim">Throw a round of target practice and this shows which way your misses drift.</p>
         ) : (

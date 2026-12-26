@@ -81,7 +81,7 @@ export function Summary({
     { label: "First 9 average", value: (s) => fmtAvg(s.first9), x01: true },
     { label: "Double-out rate", value: (s) => (s.checkoutAttempts ? `${fmtPct(s.checkoutPct)} (${s.checkouts}/${s.checkoutAttempts})` : "–"), x01: true },
     { label: "Highest checkout", value: (s) => (s.highestCheckout ? String(s.highestCheckout) : "–"), x01: true },
-    { label: "Highest visit", value: (s) => String(s.highest) },
+    { label: "Highest visit", value: (s) => s.visits ? String(s.highest) : "–" },
     { label: "180s", value: (s) => String(s.n180) },
     { label: "140+", value: (s) => String(s.n140) },
     { label: "100+", value: (s) => String(s.n100) },
@@ -178,7 +178,7 @@ function practiceHeadline(game: ActiveGame, state: AnyState): string {
   const darts = state.turns.reduce((n, t) => n + turnDarts(t), 0);
   switch (game.mode) {
     case "scoring":
-      return `${fmtAvg(playerStats(state, 0).average)} average`;
+      return `${fmtAvg(darts ? playerStats(state, 0).average : null)} average`;
     case "x01":
       return state.finished ? `${darts} darts` : `${(s as StateMap["x01"]).remaining[0]} left`;
     case "around":

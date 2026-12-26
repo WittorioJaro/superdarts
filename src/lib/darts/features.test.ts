@@ -93,7 +93,7 @@ describe("visit totals", () => {
   it("records physical dart counts, unknown attempts and real timestamps without fabricated landings", () => {
     const r = buildRecords("x01", x, ["p"], [{ ...T(20), t: 1000 }, S(20), S(20), visitTotal(100, { atDouble: 1 })]);
     expect(r.players[0].dartsThrown).toBe(6);
-    expect(r.turns[1].atDouble).toBe(1);
+    expect(r.turns[1].atDouble).toBe(0);
     expect(r.darts).toHaveLength(3);
     expect(r.darts[0].thrownAt).toEqual(new Date(1000));
     expect(saveGameSchema.safeParse({ id: crypto.randomUUID(), kind: "practice", mode: "target", config: {},
