@@ -132,7 +132,7 @@ function Lobby({ conn, view, devices, problem }: Props & { devices: React.ReactN
           <Link href="/" className="text-dim hover:text-chalk">
             Superdarts
           </Link>
-          <h1 className="truncate font-display text-5xl font-extrabold tracking-tight">{t.name}</h1>
+          <h1 className="truncate pb-1 font-display text-5xl font-extrabold tracking-tight">{t.name}</h1>
         </div>
         <div className="flex items-center gap-2">
           {!view.connected && <Reconnecting />}
