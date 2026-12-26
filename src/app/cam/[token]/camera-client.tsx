@@ -31,6 +31,7 @@ import {
 } from "@/lib/camera-controls";
 import { DigitalZoomProcessor } from "@/lib/camera-zoom-processor";
 import { MIC_ATTRIBUTE, type CameraSession } from "@/lib/friends-types";
+import { useWakeLock } from "@/lib/use-wake-lock";
 
 type Facing = "user" | "environment";
 
@@ -751,28 +752,6 @@ function Live({ session }: { session: CameraSession }) {
       </div>
     </main>
   );
-}
-
-/** Keeps the phone's screen on; iOS would otherwise lock it and stop the camera. */
-function useWakeLock() {
-  useEffect(() => {
-    let lock: WakeLockSentinel | null = null;
-    const take = () => {
-      if (document.visibilityState !== "visible" || !("wakeLock" in navigator)) return;
-      navigator.wakeLock
-        .request("screen")
-        .then((l) => {
-          lock = l;
-        })
-        .catch(() => {});
-    };
-    take();
-    document.addEventListener("visibilitychange", take);
-    return () => {
-      document.removeEventListener("visibilitychange", take);
-      void lock?.release().catch(() => {});
-    };
-  }, []);
 }
 
 function Message({ title, body, children }: { title: string; body: string; children?: React.ReactNode }) {

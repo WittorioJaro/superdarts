@@ -7,6 +7,9 @@ export type SoundEffect = (typeof SOUND_EFFECTS)[number];
 
 /** Matches CALLER_VERSION in scripts/generate-caller.ts; the files under it never change. */
 const BASE = "/caller/v2/";
+/** Clips replaced since v2 came out. Phones keep the old file for good, so the new one needs its own address. */
+const REVISED: Record<string, number> = { "score-45": 2 };
+export const clipUrl = (id: string) => `${BASE}${id}.mp3${REVISED[id] ? `?r=${REVISED[id]}` : ""}`;
 
 export type CallerSettings = { on: boolean; volume: number };
 const KEY = "superdarts.caller";
@@ -94,36 +97,83 @@ export function holdSessionForRoom(): () => void {
   };
 }
 
+/**
+ * iOS takes the sound away when the app goes to the background, the iPad sleeps or a call comes in. The context can
+ * come back "interrupted", or say it's "running" and still play nothing, so after any of those it's replaced rather
+ * than trusted. Only a tap may start a new one.
+ */
+let stale = false;
+
 function context(): { c: AudioContext; out: GainNode } | null {
   if (typeof window === "undefined" || !("AudioContext" in window)) return null;
   if (!ctx) {
     claimSession();
-    ctx = new AudioContext();
-    gain = ctx.createGain();
+    const c = new AudioContext();
+    c.addEventListener("statechange", () => {
+      // A call or Siri interrupts without hiding the page.
+      if (c === ctx && (c.state as string) === "interrupted") stale = true;
+    });
+    ctx = c;
+    gain = c.createGain();
     gain.gain.value = loudness(readSettings().volume);
-    gain.connect(ctx.destination);
+    gain.connect(c.destination);
   }
   return { c: ctx, out: gain! };
 }
 
+/** A call made this recently is said again when the tap that made it also had to bring the sound back. */
+const REPLAY_MS = 1500;
+let lastCall: { ids: string[]; at: number } | null = null;
+
+/** Runs inside a tap, once the browser accepts it as one. Starts the sound, or replaces it if it may have died. */
+function wake() {
+  if (!readSettings().on) return;
+  if (ctx && !stale) {
+    if (ctx.state !== "running") resumeOrReplace(ctx);
+    return;
+  }
+  const old = ctx;
+  ctx = null;
+  gain = null;
+  stale = false;
+  const audio = context();
+  if (old) void old.close().catch(() => {});
+  if (!audio) return;
+  resumeOrReplace(audio.c);
+  // Whatever the old context was about to say went with it.
+  if (old && lastCall && Date.now() - lastCall.at < REPLAY_MS) say(lastCall.ids);
+}
+
+/** One tap sends several events and not all of them may start sound, so a context gets a moment before it's given up on. */
+function resumeOrReplace(c: AudioContext) {
+  void c.resume().catch(() => {});
+  setTimeout(() => {
+    if (c === ctx && c.state !== "running") stale = true;
+  }, 500);
+}
+
 if (typeof window !== "undefined") {
   // Calls for a bot's or a friend's darts don't come from a tap, and phones only start audio from one. Any tap
-  // wakes it, so it's ready for them.
-  window.addEventListener(
-    "pointerdown",
-    () => {
-      if (!readSettings().on) return;
-      const audio = context();
-      if (audio?.c.state === "suspended") void audio.c.resume();
-    },
-    { capture: true, passive: true },
-  );
+  // wakes it, so it's ready for them. A finger only counts as a tap when it lifts, so not on pointerdown.
+  for (const type of ["pointerup", "touchend", "click", "keydown"]) {
+    window.addEventListener(type, wake, { capture: true, passive: true });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!ctx) return;
+    if (document.visibilityState === "hidden") stale = true;
+    // Often enough by itself, and a screen nobody touches, like the TV, has nothing better. The next tap makes sure.
+    else void ctx.resume().catch(() => {});
+  });
+  // Back from the page cache: the page was frozen, sound and all.
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) stale = true;
+  });
 }
 
 /** A missing or broken clip is just silence; the game never waits on the caller. */
 async function load(c: AudioContext, id: string): Promise<AudioBuffer | null> {
   try {
-    const res = await fetch(`${BASE}${id}.mp3`);
+    const res = await fetch(clipUrl(id));
     if (!res.ok) return null;
     return await c.decodeAudioData(await res.arrayBuffer());
   } catch {
@@ -143,8 +193,8 @@ function audible(buf: AudioBuffer): { start: number; end: number } {
 }
 
 /**
- * Says the lines one after another, cutting off whatever was being said. Call it straight from the tap that
- * caused it: phones only let a page start sound from inside a tap.
+ * Says the lines one after another, cutting off whatever was being said. Before the first tap, or after the sound was
+ * taken away, the lines wait for `wake` and are said as the finger lifts.
  */
 export function say(ids: string[]) {
   if (ids.length === 0 || !readSettings().on) return;
@@ -153,7 +203,8 @@ export function say(ids: string[]) {
   const { c, out } = audio;
   stopLines();
   const mine = generation;
-  if (c.state === "suspended") void c.resume();
+  lastCall = { ids, at: Date.now() };
+  if (c.state !== "running") void c.resume().catch(() => {});
   // Fetching every clip at once keeps the gap between lines down to the gap we choose.
   const clips = ids.map((id) => load(c, id));
   void (async () => {
@@ -207,7 +258,7 @@ export function play(id: string, volume = 0.6) {
   if (!audio) return;
   const { c, out } = audio;
   const mine = effectGeneration;
-  if (c.state === "suspended") void c.resume();
+  if (c.state !== "running") void c.resume().catch(() => {});
   void load(c, id).then((buf) => {
     if (!buf || mine !== effectGeneration) return;
     const level = c.createGain();
@@ -224,6 +275,7 @@ export function play(id: string, volume = 0.6) {
 
 /** Cuts off the caller and any sound effect. */
 export function hush() {
+  lastCall = null;
   stopLines();
   effectGeneration++;
   stopAll(effects);
@@ -256,7 +308,7 @@ export function warmCaller(): () => void {
   const queue = [...allCalls(), ...SOUND_EFFECTS];
   const worker = async () => {
     for (let id = queue.shift(); id && !stopped; id = queue.shift()) {
-      await fetch(`${BASE}${id}.mp3`).then((r) => r.arrayBuffer(), () => null);
+      await fetch(clipUrl(id)).then((r) => r.arrayBuffer(), () => null);
     }
   };
   for (let i = 0; i < 3; i++) void worker();

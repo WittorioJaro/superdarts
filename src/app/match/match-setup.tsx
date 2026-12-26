@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { addGuest, ensureBot } from "@/app/actions";
+import { ensureBot } from "@/app/actions";
+import { AddPlayerSheet } from "@/components/add-player";
 import { DEFAULT_OPTS, type GameOpts, GameOptions, cricketConfig, x01Config } from "@/components/game-options";
 import { Bone } from "@/components/skeleton";
 import { Avatar, Sheet } from "@/components/ui";
@@ -33,8 +34,6 @@ export function MatchSetup({ players: initial, meId }: { players: GamePlayer[]; 
   const [picked, setPicked] = useState<string[]>([meId]);
   const [opts, setOpts] = useState<Opts>(DEFAULTS);
   const [guestOpen, setGuestOpen] = useState(false);
-  const [guestName, setGuestName] = useState("");
-  const [guestError, setGuestError] = useState<string | null>(null);
   const [adding, startAdding] = useTransition();
   const [botOpen, setBotOpen] = useState(false);
   const [botError, setBotError] = useState<string | null>(null);
@@ -65,18 +64,6 @@ export function MatchSetup({ players: initial, meId }: { players: GamePlayer[]; 
 
   function toggle(id: string) {
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-  }
-
-  function add() {
-    startAdding(async () => {
-      const res = await addGuest(guestName);
-      if (!res.ok) return setGuestError(res.error);
-      setPlayers((ps) => [...ps, res.player]);
-      setPicked((p) => [...p, res.player.id]);
-      setGuestName("");
-      setGuestError(null);
-      setGuestOpen(false);
-    });
   }
 
   const config = x01Config(opts);
@@ -229,38 +216,14 @@ export function MatchSetup({ players: initial, meId }: { players: GamePlayer[]; 
         </div>
       </Sheet>
 
-      <Sheet open={guestOpen} onClose={() => setGuestOpen(false)} label="Add player">
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            add();
-          }}
-        >
-          <h2 className="font-display text-3xl font-bold">Add player</h2>
-          <p className="text-dim">
-            For a friend without an account. They play under this name for now but won&apos;t join the player list. To stay on it, they sign in with Google.
-          </p>
-          <label className="flex flex-col gap-2">
-            <span className="text-sm font-medium text-dim">Name</span>
-            <input
-              value={guestName}
-              onChange={(e) => setGuestName(e.target.value)}
-              maxLength={40}
-              autoFocus
-              className="h-14 rounded-xl border border-wire bg-ink px-4 text-xl outline-none focus:border-chalk"
-            />
-          </label>
-          {guestError && <p className="text-double">{guestError}</p>}
-          <button
-            type="submit"
-            disabled={adding || !guestName.trim()}
-            className="h-14 rounded-xl bg-chalk font-display text-xl font-bold text-ink disabled:opacity-40"
-          >
-            {adding ? "Adding…" : "Add player"}
-          </button>
-        </form>
-      </Sheet>
+      <AddPlayerSheet
+        open={guestOpen}
+        onClose={() => setGuestOpen(false)}
+        onAdded={(p) => {
+          setPlayers((ps) => [...ps, p]);
+          setPicked((ids) => [...ids, p.id]);
+        }}
+      />
     </div>
   );
 }

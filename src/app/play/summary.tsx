@@ -42,7 +42,8 @@ export function Summary({
   game: ActiveGame;
   state: AnyState;
   stopped: boolean;
-  onAgain: () => void;
+  /** Left out where the next game isn't theirs to pick. */
+  onAgain?: () => void;
   onDone: () => void;
   onUndo: () => void;
   canUndo?: boolean;
@@ -147,7 +148,7 @@ export function Summary({
       )}
 
       {note && <p className="text-center text-dim">{note}</p>}
-      <div className={`safe-bottom sticky bottom-0 mt-auto grid gap-3 bg-ink pt-3 ${!stopped && canUndo ? "sm:grid-cols-[auto_1fr_1fr]" : "sm:grid-cols-2"}`}>
+      <div className={`safe-bottom sticky bottom-0 mt-auto grid gap-3 bg-ink pt-3 ${!onAgain ? "sm:grid-cols-[auto_1fr]" : !stopped && canUndo ? "sm:grid-cols-[auto_1fr_1fr]" : "sm:grid-cols-2"}`}>
         {!stopped && canUndo && (
           <button type="button" onClick={onUndo} className="h-16 rounded-2xl bg-cabinet px-6 text-lg font-semibold text-dim hover:text-chalk">
             Undo last dart
@@ -157,7 +158,7 @@ export function Summary({
           <button type="button" onClick={plan.onNext} className="h-16 rounded-2xl bg-treble font-display text-2xl font-bold text-ink">
             Next: {plan.steps[plan.index + 1]}
           </button>
-        ) : (
+        ) : onAgain && (
           <button type="button" onClick={onAgain} className="h-16 rounded-2xl bg-felt font-display text-2xl font-bold hover:bg-wire">
             {againLabel ?? (isMatch ? "Rematch" : "Go again")}
           </button>
