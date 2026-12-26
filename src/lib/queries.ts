@@ -416,7 +416,7 @@ async function competitiveStats(range: StatsRange, gameIds?: string[]) {
     playerId: legs.playerId,
     points: sql<number>`sum(${legs.points})::float`, darts: sql<number>`sum(${legs.darts})::int`,
     firstPoints: sql<number | null>`sum(${legs.firstPoints})::float`,
-    firstDarts: sql<number>`sum(${legs.firstDarts}) filter (where ${legs.firstPoints} is not null)::int`,
+    firstDarts: sql<number | null>`sum(${legs.firstDarts}) filter (where ${legs.firstPoints} is not null)::int`,
     checkouts: sql<number>`sum(${legs.checkouts})::int`, attempts: sql<number>`sum(${legs.attempts})::int`,
     highestCheckout: sql<number>`max(${legs.highestCheckout})::int`, n180: sql<number>`sum(${legs.n180})::int`,
   }).from(legs).groupBy(legs.playerId);

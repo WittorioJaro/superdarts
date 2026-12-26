@@ -142,12 +142,18 @@ export function x01Results(state: X01State, config: X01Config): PlayerResult[] {
   }));
 }
 
+function canAttemptDouble(before: number, total: number, darts: number, out: OutMode) {
+  // Below bull, the highest double is D20. A no-score entry may represent a bust.
+  const highest = before >= 50 ? 50 : 40;
+  return out === "double" && (total === 0 || before - total <= highest) && isCheckoutPossible(before, darts, out);
+}
+
 /** Questions needed before accepting a whole visit; totals only start at a visit boundary. */
 export function visitTotalNeeds(state: X01State, config: X01Config, total: number): { darts: boolean; atDouble: boolean } {
   const remaining = liveRemaining(state, state.current);
   // A missed double can occur before a bust or after one or two setup darts.
   const finishes = total === remaining && isCheckoutPossible(remaining, 3, config.out);
-  return { darts: finishes, atDouble: config.out === "double" && (total === 0 || remaining - total <= 50) && isCheckoutPossible(remaining, 3, "double") };
+  return { darts: finishes, atDouble: canAttemptDouble(remaining, total, 3, config.out) };
 }
 
 function applyVisitTotal(state: X01State, dart: Dart, config: X01Config) {
@@ -159,7 +165,7 @@ function applyVisitTotal(state: X01State, dart: Dart, config: X01Config) {
   const finishes = after === 0 && isCheckoutPossible(before, v.darts, config.out);
   const turn = openTurn(state, { set: state.set, leg: state.leg, startScore: before });
   // Unknown landings and double targets stay unknown; records omit this entry from darts rows.
-  const attempts = config.out === "double" && (v.total === 0 || after <= 50) && isCheckoutPossible(before, v.darts, "double")
+  const attempts = canAttemptDouble(before, v.total, v.darts, config.out)
     ? Math.max(v.atDouble, finishes ? 1 : 0) : 0;
   turn.darts.push({ ...scored(dart), v: { ...v, atDouble: attempts }, score: v.total });
   state.event = null;

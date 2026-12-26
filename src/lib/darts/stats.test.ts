@@ -53,3 +53,14 @@ it.each(["single", "master"] as const)("keeps %s finishes separate from doubles"
   const state = replay("x01", { ...config, startScore: 101, out }, 1, [visitTotal(101)]);
   expect(playerStats(state, 0, false)).toMatchObject({ highestCheckout: 101, checkouts: 0, checkoutAttempts: 0 });
 });
+
+it("requires a reachable double below bull while preserving D20 and bull attempts", () => {
+  const opening = visitTotal(72);
+  const c = { ...config, startScore: 121 };
+  const state = replay("x01", c, 1, [opening]);
+  expect(visitTotalNeeds(state, c, 5).atDouble).toBe(false);
+  expect(visitTotalNeeds(state, c, 9).atDouble).toBe(true);
+  expect(visitTotalNeeds(replay("x01", c, 1, [visitTotal(71)]), c, 5).atDouble).toBe(true);
+  const saved = buildRecords("x01", c, ["p"], [opening, visitTotal(5, { atDouble: 1 })]);
+  expect(saved.turns[1].atDouble).toBe(0);
+});
