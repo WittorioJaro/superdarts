@@ -169,7 +169,7 @@ function Live({ view: films, id, server, linkKey, logo, stream }: { view: Camera
             {problem}
           </p>
         )}
-        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-ink/70 p-3 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-ink/70 p-3 backdrop-blur empty:hidden">
           {lenses.length > 1 && (
             <div className="flex items-center gap-2 overflow-x-auto" role="group" aria-label="Lens">
               <CamIcon off={false} />
