@@ -165,15 +165,18 @@ export function TournamentSetup({ players: initial, meId }: { players: GamePlaye
           <Segmented label="Tournament" value={format} onChange={setFormat} options={(Object.keys(FORMAT_LABEL) as TournamentFormat[]).map((value) => ({ value, label: FORMAT_LABEL[value] }))} />
           <p className="text-dim">{BLURB[format]}</p>
         </div>
-        <Segmented
-          label={format === "league" ? "Order of play" : "Draw"}
-          value={draw ? "random" : "seeded"}
-          onChange={(v) => setDraw(v === "random")}
-          options={[
-            { value: "random", label: "Random" },
-            { value: "seeded", label: "As picked" },
-          ]}
-        />
+        {/* Partners drawn at random come in a random order already. */}
+        {pairs !== "random" && (
+          <Segmented
+            label={format === "league" ? "Order of play" : "Draw"}
+            value={draw ? "random" : "seeded"}
+            onChange={(v) => setDraw(v === "random")}
+            options={[
+              { value: "random", label: "Random" },
+              { value: "seeded", label: "As picked" },
+            ]}
+          />
+        )}
         {format !== "knockout" && (
           <Segmented
             label="Everyone meets"

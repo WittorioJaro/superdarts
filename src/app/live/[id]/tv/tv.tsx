@@ -52,9 +52,11 @@ export function Tv(props: DeviceProps) {
 }
 
 /** Whether the match on the board began while this screen was watching, or hadn't had a dart yet when it opened. */
-function useFreshMatch(id: string, darts: number) {
+function useFreshMatch(id: string, darts: number, finished: boolean) {
   const [seen, setSeen] = useState({ id, fresh: darts === 0 });
   if (seen.id !== id) setSeen({ id, fresh: darts === 0 });
+  // Taking back the winning dart returns to a match that has long begun.
+  else if (seen.fresh && finished) setSeen({ id, fresh: false });
   return seen.id === id && seen.fresh;
 }
 
@@ -72,7 +74,7 @@ function Show({ conn, view }: { conn: TournamentConnection; view: ConnectionView
   const live = game && state ? { game, state } : null;
   useCaller(live, true);
   const moment = useMoment(live);
-  const fresh = useFreshMatch(active?.id ?? "", active?.darts.length ?? 0);
+  const fresh = useFreshMatch(active?.id ?? "", active?.darts.length ?? 0, !!state?.finished);
   const [settings, setSettings] = useState(false);
   const [room, setRoom] = useState(0.8);
 
@@ -110,7 +112,7 @@ function Show({ conn, view }: { conn: TournamentConnection; view: ConnectionView
 
       {/* The pictures stay put in the tree when the layout around them changes, or they'd go black for a moment. */}
       <div className={`relative flex min-h-0 flex-1 gap-[calc(var(--u)*1.6)] ${x01 ? "flex-col" : "portrait:flex-col"}`}>
-        <div className={`relative flex min-h-0 min-w-0 gap-[calc(var(--u)*1.6)] portrait:flex-col ${x01 ? "flex-1" : "flex-[1.5] landscape:flex-col"}`}>
+        <div className={`relative flex min-h-0 min-w-0 gap-[calc(var(--u)*1.6)] portrait:flex-col ${x01 ? "flex-1" : "tv-stacked flex-[1.5] landscape:flex-col"}`}>
           {player && <Picture key="player" className={tile} label="Player camera" stream={player} volume={0} emphasis={visitOpen ? 1 : 1.25} />}
           {board && <Picture key="board" className={tile} label="Board camera" stream={board} volume={room} emphasis={visitOpen ? 1.25 : 1} whole />}
           {drawable && cameras < 2 && (
@@ -264,9 +266,9 @@ function Picture({ stream, volume, label, className, emphasis, whole = false }: 
     // Moving the slider is the click the browser was waiting for, if it had silenced the picture.
     video.muted = volume === 0;
   }, [volume]);
-  // Side by side, each gets as much width as its shape needs.
+  // Side by side, each gets as much width as its shape needs. Stacked, they share the height.
   return (
-    <div className={`${className} bg-black`} style={{ flexGrow: aspect * emphasis }}>
+    <div className={`${className} tv-picture bg-black`} style={{ "--across": aspect * emphasis, "--down": emphasis } as CSSProperties}>
       <video ref={ref} autoPlay playsInline aria-label={label} className={`absolute inset-0 h-full w-full ${whole ? "object-contain" : "object-cover"}`} />
     </div>
   );

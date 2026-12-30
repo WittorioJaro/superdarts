@@ -104,6 +104,7 @@ describe("pairs", () => {
       expect(await score.next("ack")).toMatchObject({ ok: true });
     }
     expect((await http(`/tournaments/${t.id}/matches/${matchId}`, { headers: { "X-Tournament-Key": t.key } })).status).toBe(409);
+    expect((await http(`/tournaments/${t.id}/matches/${matchId}`, { method: "POST", headers: { "X-Tournament-Key": t.key } })).status).toBe(409);
   });
 
   it("refuses somebody in two pairs, a pair against a single, and three in a pair", async () => {

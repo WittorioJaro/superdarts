@@ -108,7 +108,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
         return game ? reply(200, { ownerId: record.ownerId, game, saved: match.saved }) : reply(409, { error: "That match has nothing to save." });
       }
       if (req.method === "POST") {
-        if (!match.result) return reply(409, { error: "That match isn't over." });
+        if (!isSaveable(record.tournament, match)) return reply(409, { error: "That match has nothing to save." });
         const t = record.tournament;
         if (!match.saved) commit(record, { ...t, rev: t.rev + 1, matches: t.matches.map((m) => (m === match ? { ...m, saved: true } : m)) }, matchId);
         return reply(200, { ok: true });

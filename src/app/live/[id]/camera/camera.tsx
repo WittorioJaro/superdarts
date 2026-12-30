@@ -62,7 +62,8 @@ export function Camera({ id, server, logo, view: linked }: DeviceProps & { view:
         <Segmented
           label="This phone films"
           value={view}
-          onChange={setView}
+          // The stream being opened is for the view chosen when they tapped start.
+          onChange={(v) => !starting && setView(v)}
           options={[
             { value: "board", label: "The board" },
             { value: "player", label: "The player" },

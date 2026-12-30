@@ -41,8 +41,8 @@ export function BigDarts({ turn, id, height = 11, route = null, waiting = false 
   if (total) {
     return (
       <div className="flex min-w-0 flex-1">
-        <span key={id} className={`${box} tv-dart bg-chalk text-ink`} style={style("180")}>
-          {total.total}
+        <span key={id} className={`${box} tv-dart ${turn.bust ? "bg-double text-chalk" : "bg-chalk text-ink"}`} style={style("180")}>
+          {turn.bust ? "Bust" : total.total}
         </span>
       </div>
     );

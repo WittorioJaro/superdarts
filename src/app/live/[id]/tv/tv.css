@@ -36,6 +36,20 @@
     box-shadow 0.5s;
 }
 
+.tv-picture {
+  flex-grow: var(--across);
+}
+
+.tv-stacked > .tv-picture {
+  flex-grow: var(--down);
+}
+
+@media (orientation: portrait) {
+  .tv-picture {
+    flex-grow: var(--down);
+  }
+}
+
 /* One dart from the end of a leg. */
 .tv-tense {
   animation: tv-heartbeat 1s ease-in-out infinite;
