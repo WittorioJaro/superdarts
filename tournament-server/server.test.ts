@@ -44,7 +44,7 @@ async function create(): Promise<TournamentSummary> {
 }
 
 /** A device that reads messages in the order they came. */
-async function device(id: string, key: string, as: DeviceRole) {
+async function device(id: string, key: string, as: DeviceRole, view?: string) {
   const socket = new WebSocket(`ws://${base}/ws`);
   open.push(socket);
   const inbox: ServerMessage[] = [];
@@ -62,7 +62,7 @@ async function device(id: string, key: string, as: DeviceRole) {
       await new Promise<void>((done) => (wake = done));
     }
   }
-  send({ type: "hello", id, key, as });
+  send({ type: "hello", id, key, as, view });
   return { socket, send, next };
 }
 
@@ -87,7 +87,44 @@ describe("the API", () => {
   });
 });
 
+describe("pairs", () => {
+  const pair = (id: number, ...members: number[]) => ({ ...player(id), members: members.map(player) });
+  const post = (players: object[]) => http("/tournaments", { method: "POST", body: JSON.stringify({ ownerId: OWNER, name: "Friday", players, settings }) });
+
+  it("keeps the partners, and has nothing to save for the stats", async () => {
+    const res = await post([pair(20, 1, 2), pair(21, 3, 4)]);
+    const t = (await res.json()) as TournamentSummary;
+    expect(t).toMatchObject({ players: 2, pairs: true });
+    const score = await device(t.id, t.key, "score");
+    const { tournament } = await score.next("welcome");
+    expect(tournament.players.map((p) => p.members?.map((m) => m.name))).toEqual([["P1", "P2"], ["P3", "P4"]]);
+    const matchId = tournament.matches[0].id;
+    for (const [n, op] of [{ type: "start", matchId, first: 0 }, ...[60, 0, 41].map((total, seq) => ({ type: "throw", matchId, seq, dart: { s: 0, m: 0, v: { total, darts: 3, atDouble: 0 } } })), { type: "confirm", matchId }].entries()) {
+      score.send({ type: "op", n, op });
+      expect(await score.next("ack")).toMatchObject({ ok: true });
+    }
+    expect((await http(`/tournaments/${t.id}/matches/${matchId}`, { headers: { "X-Tournament-Key": t.key } })).status).toBe(409);
+  });
+
+  it("refuses somebody in two pairs, a pair against a single, and three in a pair", async () => {
+    expect((await post([pair(20, 1, 2), pair(21, 2, 3)])).status).toBe(400);
+    expect((await post([pair(20, 1, 2), player(3)])).status).toBe(400);
+    expect((await post([pair(20, 1, 2, 3), pair(21, 4, 5)])).status).toBe(400);
+  });
+});
+
 describe("devices", () => {
+  it("tells the screens what each camera films", async () => {
+    const t = await create();
+    const score = await device(t.id, t.key, "score");
+    const { links } = await score.next("welcome");
+    await score.next("peers");
+    for (const [view, seen] of [["player", "player"], [undefined, "board"]]) {
+      await device(t.id, links!.camera, "camera", view);
+      expect((await score.next("peers")).peers.at(-1)).toMatchObject({ as: "camera", view: seen });
+    }
+  });
+
   it("lets each link in as what it's for, and only the scorer score", async () => {
     const t = await create();
     const score = await device(t.id, t.key, "score");

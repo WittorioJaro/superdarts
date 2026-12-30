@@ -1,7 +1,8 @@
 import type { TournamentConnection } from "./connection";
+import type { CameraView } from "./types";
 
 /**
- * The board camera, sent straight from the phone to each TV with WebRTC. The tournament server only introduces them,
+ * The cameras, each sent straight from the phone to each TV with WebRTC. The tournament server only introduces them,
  * so on one network the picture never leaves it. The TV asks and keeps asking; the phone just answers.
  */
 type ToCamera = { kind: "want"; sid: string } | { kind: "answer"; sid: string; sdp: string } | { kind: "ice"; sid: string; candidate: RTCIceCandidateInit };
@@ -35,7 +36,7 @@ function remote(pc: RTCPeerConnection) {
 }
 
 /** The phone's side. Returns how to swap the picture when the lens changes, and how to stop. */
-export function sendCamera(conn: TournamentConnection, stream: MediaStream) {
+export function sendCamera(conn: TournamentConnection, stream: MediaStream, view: CameraView = "board") {
   const screens = new Map<string, { sid: string; pc: RTCPeerConnection; remote: ReturnType<typeof remote> }>();
   /** Given a connection, drops only that one: by the time it fails, the TV may have asked again and got a new one. */
   const drop = (id: string, pc = screens.get(id)?.pc) => {
@@ -63,7 +64,7 @@ export function sendCamera(conn: TournamentConnection, stream: MediaStream) {
     };
     for (const track of stream.getTracks()) {
       const sender = pc.addTrack(track, stream);
-      if (track.kind === "video") void tune(sender);
+      if (track.kind === "video") void tune(sender, view);
     }
     try {
       await pc.setLocalDescription(await pc.createOffer());
@@ -82,7 +83,7 @@ export function sendCamera(conn: TournamentConnection, stream: MediaStream) {
     if (!screen || screen.sid !== m.sid) return;
     if (m.kind === "answer") {
       void screen.remote.describe("answer", m.sdp).then(
-        () => tune(screen.pc.getSenders().find((s) => s.track?.kind === "video")),
+        () => tune(screen.pc.getSenders().find((s) => s.track?.kind === "video"), view),
         () => drop(from, screen.pc),
       );
     } else if (m.kind === "ice") screen.remote.candidate(m.candidate);
@@ -103,18 +104,18 @@ export function sendCamera(conn: TournamentConnection, stream: MediaStream) {
   };
 }
 
-/** A board is fine detail that barely moves: when the network struggles, drop frames rather than sharpness. */
-async function tune(sender: RTCRtpSender | undefined) {
+/** When the network struggles, a board, fine detail that barely moves, gives up frames; a player in motion gives up sharpness. */
+async function tune(sender: RTCRtpSender | undefined, view: CameraView) {
   if (!sender) return;
   const params = sender.getParameters() as RTCRtpSendParameters & { degradationPreference?: string };
   if (!params.encodings?.length) return;
   params.encodings[0].maxBitrate = VIDEO_BITRATE;
-  params.degradationPreference = "maintain-resolution";
+  params.degradationPreference = view === "board" ? "maintain-resolution" : "maintain-framerate";
   await sender.setParameters(params).catch(() => {});
 }
 
-/** The TV's side: keeps a picture from the newest camera, whatever happens to either connection. Returns how to stop. */
-export function watchCamera(conn: TournamentConnection, onStream: (stream: MediaStream | null) => void) {
+/** The TV's side: keeps a picture from the newest camera on the board or the player, whatever happens to either connection. Returns how to stop. */
+export function watchCamera(conn: TournamentConnection, view: CameraView, onStream: (stream: MediaStream | null) => void) {
   let current: { camera: string; sid: string; pc: RTCPeerConnection; remote: ReturnType<typeof remote> } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -152,7 +153,7 @@ export function watchCamera(conn: TournamentConnection, onStream: (stream: Media
 
   /** The picture runs without the server, so losing that connection alone is no reason to drop it. */
   function check() {
-    const newest = conn.getSnapshot().peers.filter((p) => p.as === "camera").at(-1);
+    const newest = conn.getSnapshot().peers.filter((p) => p.as === "camera" && (p.view ?? "board") === view).at(-1);
     if (newest && newest.id !== current?.camera) ask(newest.id);
   }
 

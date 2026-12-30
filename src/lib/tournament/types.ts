@@ -52,7 +52,7 @@ export interface Tournament {
   name: string;
   createdAt: string;
   settings: TournamentSettings;
-  /** In seeding order. */
+  /** In seeding order. A pair is one entry here, with its two players in `members`. */
   players: GamePlayer[];
   /** In playing order. */
   matches: TournamentMatch[];
@@ -73,9 +73,13 @@ export type TournamentOp =
   | { type: "reset"; matchId: string };
 
 export type DeviceRole = "score" | "camera" | "tv";
+/** What a camera films. The TV shows one of each. */
+export type CameraView = "board" | "player";
 export interface Peer {
   id: string;
   as: DeviceRole;
+  /** Cameras only. */
+  view?: CameraView;
 }
 
 /** The secrets in each device's link. The scorer hands the other two out as QR codes. */
@@ -86,7 +90,7 @@ export interface TournamentKeys {
 }
 
 export type ClientMessage =
-  | { type: "hello"; id: string; key: string; as: DeviceRole }
+  | { type: "hello"; id: string; key: string; as: DeviceRole; view?: CameraView }
   | { type: "op"; n: number; op: TournamentOp }
   /** WebRTC setup between the camera and a TV. */
   | { type: "signal"; to: string; data: unknown }
@@ -109,7 +113,9 @@ export interface TournamentSummary {
   name: string;
   createdAt: string;
   format: TournamentFormat;
+  /** How many sides: players, or pairs. */
   players: number;
+  pairs: boolean;
   played: number;
   matches: number;
   champion: string | null;

@@ -1,11 +1,14 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getCurrentPlayer } from "@/lib/auth";
 import { persistGame } from "@/lib/persist-game";
 import { revalidateGameData } from "@/lib/revalidate-data";
-import { finishedMatch, markMatchSaved, removeTournament } from "@/lib/tournament/server-api";
-import { deleteTournament, saveTournamentMatch } from "./actions";
+import { finishedMatch, markMatchSaved, postTournament, removeTournament } from "@/lib/tournament/server-api";
+import { createTournament, deleteTournament, saveTournamentMatch } from "./actions";
 
-vi.mock("@/db", () => ({ db: {} }));
+const { PEOPLE } = vi.hoisted(() => ({
+  PEOPLE: [1, 2, 3, 4].map((n) => ({ id: `00000000-0000-4000-8000-00000000000${n}`, name: `P${n} Surname`, color: "#fff", avatarUrl: null })),
+}));
+vi.mock("@/db", () => ({ db: { select: () => ({ from: () => ({ where: async () => PEOPLE }) }) } }));
 vi.mock("@/lib/auth", () => ({ getCurrentPlayer: vi.fn() }));
 vi.mock("@/lib/persist-game", () => ({ persistGame: vi.fn() }));
 vi.mock("@/lib/revalidate-data", () => ({ revalidateGameData: vi.fn() }));
@@ -63,4 +66,35 @@ it("deletes only as the signed-in player", async () => {
   expect(removeTournament).not.toHaveBeenCalled();
   expect(await deleteTournament(input.id)).toEqual({ ok: true });
   expect(removeTournament).toHaveBeenCalledWith(input.id, HOST);
+});
+
+describe("a tournament in pairs", () => {
+  const settings = { format: "knockout", ranked: true, twice: false, qualifiers: 2, finalLength: null, thirdPlace: false, game: { mode: "x01", config: { startScore: 501, out: "double", legs: 2, sets: 1 } } } as const;
+  const pairs = { name: "Friday", playerIds: PEOPLE.map((p) => p.id), settings, draw: false, pairs: "picked" } as const;
+  beforeEach(() => {
+    vi.mocked(getCurrentPlayer).mockResolvedValue({ id: HOST } as never);
+    vi.mocked(removeTournament).mockResolvedValue({ ok: true, data: {} });
+  });
+
+  it("puts partners together as picked, unranked", async () => {
+    vi.mocked(postTournament).mockResolvedValue({ ok: true, data: { id: "t", pairs: true } as never });
+    expect(await createTournament(pairs)).toMatchObject({ ok: true });
+    const sent = vi.mocked(postTournament).mock.calls[0][0];
+    expect(sent.players.map((p) => [p.name, p.members?.map((m) => m.id)])).toEqual([
+      ["P1 & P2", [PEOPLE[0].id, PEOPLE[1].id]],
+      ["P3 & P4", [PEOPLE[2].id, PEOPLE[3].id]],
+    ]);
+    expect(sent.settings.ranked).toBe(false);
+  });
+
+  it("backs out when the tournament server doesn't know about pairs yet", async () => {
+    vi.mocked(postTournament).mockResolvedValue({ ok: true, data: { id: "t" } as never });
+    expect(await createTournament(pairs)).toMatchObject({ ok: false, error: expect.stringContaining("too old") });
+    expect(removeTournament).toHaveBeenCalledWith("t", HOST);
+  });
+
+  it("needs everyone to have a partner", async () => {
+    expect(await createTournament({ ...pairs, playerIds: pairs.playerIds.slice(0, 3) })).toMatchObject({ ok: false });
+    expect(postTournament).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,5 @@
 import { applyOp } from "./engine";
-import type { ClientMessage, DeviceRole, Peer, ServerMessage, Tournament, TournamentKeys, TournamentOp } from "./types";
+import type { CameraView, ClientMessage, DeviceRole, Peer, ServerMessage, Tournament, TournamentKeys, TournamentOp } from "./types";
 
 const RETRY_MS = [500, 1000, 2000, 5000, 10_000];
 const PING_MS = 20_000;
@@ -46,7 +46,7 @@ export class TournamentConnection {
   private signals = new Set<SignalListener>();
   private view: ConnectionView = { tournament: null, connected: false, peers: [], links: null, ice: [], pending: 0, error: null, denied: null };
 
-  constructor(private options: { url: string; id: string; key: string; as: DeviceRole }) {}
+  constructor(private options: { url: string; id: string; key: string; as: DeviceRole; view?: CameraView }) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -161,7 +161,7 @@ export class TournamentConnection {
     const socket = new WebSocket(this.options.url);
     this.socket = socket;
     this.welcomeTimer = setTimeout(() => this.lost(), WELCOME_MS);
-    socket.onopen = () => this.send({ type: "hello", id: this.options.id, key: this.options.key, as: this.options.as });
+    socket.onopen = () => this.send({ type: "hello", id: this.options.id, key: this.options.key, as: this.options.as, view: this.options.view });
     socket.onmessage = (e) => {
       if (socket === this.socket) this.receive(JSON.parse(String(e.data)) as ServerMessage);
     };

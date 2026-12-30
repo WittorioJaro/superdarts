@@ -90,7 +90,7 @@ export function Segmented<T extends string | number>({
 }
 
 /** Bottom sheet on narrow screens, centred card on wide ones. Escape and the backdrop close it. */
-export function Sheet({ open, onClose, children, label }: { open: boolean; onClose: () => void; children: ReactNode; label: string }) {
+export function Sheet({ open, onClose, children, label, wide = false }: { open: boolean; onClose: () => void; children: ReactNode; label: string; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
@@ -110,7 +110,7 @@ export function Sheet({ open, onClose, children, label }: { open: boolean; onClo
       tabIndex={-1}
       onClose={onClose}
       onClick={(e) => e.target === ref.current && onClose()}
-      className="m-0 mt-auto w-full max-w-none bg-transparent p-0 text-chalk outline-none backdrop:bg-ink/75 backdrop:backdrop-blur-sm sm:m-auto sm:max-w-xl"
+      className={`m-0 mt-auto w-full max-w-none bg-transparent p-0 text-chalk outline-none backdrop:bg-ink/75 backdrop:backdrop-blur-sm sm:m-auto ${wide ? "sm:max-w-3xl" : "sm:max-w-xl"}`}
     >
       <div className="safe-bottom rounded-t-3xl border border-wire bg-cabinet p-6 sm:rounded-3xl">{children}</div>
     </dialog>

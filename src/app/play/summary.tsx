@@ -1,12 +1,13 @@
 "use client";
 
-import { Avatar } from "@/components/ui";
+import { SideAvatar } from "@/components/side";
 import { dartLabel, doubleLabel } from "@/lib/darts/board";
 import { type BaseState, turnAtDouble, turnDarts } from "@/lib/darts/engine";
 import { gameDetail, gameTitle } from "@/lib/darts/labels";
 import { type AnyState, MODES, type StateMap, results } from "@/lib/darts/modes";
 import { cricketMpr } from "@/lib/darts/modes/cricket";
 import { BOBS_TARGETS } from "@/lib/darts/modes/practice";
+import { shortName } from "@/lib/darts/sides";
 import { type ScoringStats, fmtAvg, fmtPct, scoringStats } from "@/lib/darts/stats";
 import type { ActiveGame } from "@/lib/game-store";
 
@@ -65,7 +66,7 @@ export function Summary({
   let headline: string;
   let sub: string;
   if (isMatch && (winner || stopped)) {
-    headline = winner ? `${winner.name.split(" ")[0]} wins` : "No winner";
+    headline = winner ? `${shortName(winner)} ${winner.members ? "win" : "wins"}` : "No winner";
     sub = game.players.map((_, i) => (Number(config.sets) > 1 ? res[i].setsWon : res[i].legsWon)).join("–");
     const points = (state as StateMap["cricket"]).points;
     if (game.mode === "cricket" && Number(config.legs) === 1 && points?.some((p) => p > 0)) sub = `${sub}, ${points.join("–")} on points`;
@@ -107,8 +108,8 @@ export function Summary({
                   {game.players.map((p) => (
                     <th key={p.id} scope="col" className="px-5 py-4 text-right">
                       <span className="inline-flex items-center gap-2 text-lg font-semibold">
-                        <Avatar name={p.name} color={p.color} url={p.avatarUrl} size={28} />
-                        {p.name.split(" ")[0]}
+                        <SideAvatar player={p} size={28} />
+                        {shortName(p)}
                       </span>
                     </th>
                   ))}
@@ -221,7 +222,7 @@ function CricketDetail({ game, state }: { game: ActiveGame; state: StateMap["cri
         return (
           <div key={p.id} className="flex flex-col gap-1 rounded-2xl bg-cabinet p-5">
             <dt className="flex items-center gap-2 font-semibold">
-              <Avatar name={p.name} color={p.color} url={p.avatarUrl} size={26} /> {p.name.split(" ")[0]}
+              <SideAvatar player={p} size={26} /> {shortName(p)}
             </dt>
             <dd className="font-display text-4xl font-bold">
               {(cricketMpr(mine) ?? 0).toFixed(2)} <span className="text-lg font-medium text-dim">marks per round</span>

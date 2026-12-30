@@ -1,6 +1,6 @@
 "use client";
 
-import { Avatar } from "@/components/ui";
+import { SideAvatar, SideName } from "@/components/side";
 import { type Dart, dartLabel, doubleLabel } from "@/lib/darts/board";
 import { suggestCheckout } from "@/lib/darts/checkout";
 import { type ScoredDart, type Turn, currentTurn, threeDartAverage } from "@/lib/darts/engine";
@@ -8,6 +8,7 @@ import type { ConfigMap, StateMap } from "@/lib/darts/modes";
 import { CRICKET_NUMBERS, cricketMpr } from "@/lib/darts/modes/cricket";
 import { BOBS_TARGETS } from "@/lib/darts/modes/practice";
 import { type X01Config, liveRemaining } from "@/lib/darts/modes/x01";
+import { shortName } from "@/lib/darts/sides";
 import { fmtAvg } from "@/lib/darts/stats";
 import type { GamePlayer } from "@/lib/game-store";
 
@@ -92,8 +93,10 @@ export function X01Board({ state, config, players, big = false }: { state: State
           >
             <span aria-hidden className="absolute inset-y-0 left-0 w-1.5" style={{ background: p.color }} />
             <div className="flex items-center gap-3">
-              <Avatar name={p.name} color={p.color} url={p.avatarUrl} size={active ? 40 : 30} />
-              <h2 className={`min-w-0 flex-1 truncate font-semibold ${active ? "text-2xl" : "text-xl text-dim"}`}>{p.name}</h2>
+              <SideAvatar player={p} size={active ? 40 : 30} />
+              <h2 className={`min-w-0 flex-1 truncate font-semibold ${active ? "text-2xl" : "text-xl text-dim"}`}>
+                <SideName player={p} state={state} side={i} active={active} />
+              </h2>
               <LegPips won={legs} target={config.legs} sets={config.sets > 1 ? state.setsWon[i] : null} />
             </div>
 
@@ -138,7 +141,7 @@ export function X01Board({ state, config, players, big = false }: { state: State
   );
 }
 
-function LegPips({ won, target, sets }: { won: number; target: number; sets: number | null }) {
+export function LegPips({ won, target, sets }: { won: number; target: number; sets: number | null }) {
   return (
     <span className="flex items-center gap-2" aria-label={`${sets !== null ? `${sets} sets, ` : ""}${won} legs`}>
       {sets !== null && (
@@ -394,8 +397,8 @@ export function CricketBoard({ state, config, players }: { state: StateMap["cric
           return (
             <div key={p.id} className={`flex min-w-0 flex-col items-center gap-1 rounded-2xl px-2 py-2 ${active ? "bg-ink/50" : ""}`} aria-current={active ? "true" : undefined}>
               <span className="flex min-w-0 items-center gap-2">
-                <Avatar name={p.name} color={p.color} url={p.avatarUrl} size={active ? 32 : 26} />
-                <span className={`truncate font-semibold ${active ? "text-xl" : "text-dim"}`}>{p.name.split(" ")[0]}</span>
+                <SideAvatar player={p} size={active ? 32 : 26} />
+                <span className={`truncate font-semibold ${active ? "text-xl" : "text-dim"}`}>{active && p.members ? <SideName player={p} state={state} side={i} active /> : shortName(p)}</span>
               </span>
               {solo ? (
                 <span className="font-display text-4xl leading-none font-extrabold">{darts} <span className="text-lg font-semibold text-dim">darts</span></span>

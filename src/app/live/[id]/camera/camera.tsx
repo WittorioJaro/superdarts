@@ -2,9 +2,11 @@
 
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CamIcon, MicIcon } from "@/components/room-video";
+import { Segmented } from "@/components/ui";
 import { type CameraLens, type NativeZoomRange, applyNativeZoom, formatZoom, parseCameraDevices, readNativeZoomRange } from "@/lib/camera-controls";
 import { TournamentConnection } from "@/lib/tournament/connection";
 import { sendCamera } from "@/lib/tournament/media";
+import type { CameraView } from "@/lib/tournament/types";
 import { useWakeLock } from "@/lib/use-wake-lock";
 import { type DeviceProps, Message, Reconnecting, useLinkKey } from "../device";
 
@@ -15,8 +17,14 @@ const ROOM_SOUND = { echoCancellation: false, noiseSuppression: false, autoGainC
 const openLens = (deviceId?: string) =>
   navigator.mediaDevices.getUserMedia({ video: { ...PICTURE, ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "environment" }) } });
 
-/** The phone that films the board. Sends the picture and the room's sound to the TV. */
-export function Camera({ id, server, logo }: DeviceProps) {
+const FILMS: Record<CameraView, { title: string; body: string }> = {
+  board: { title: "Board camera", body: "Stand the phone where it sees the whole board, on its side. The TV shows what it sees and plays what it hears." },
+  player: { title: "Player camera", body: "Stand the phone by the board, looking at whoever throws. The TV shows it next to the board. The sound comes from the board camera." },
+};
+
+/** A phone that films the board or the player, straight to the TV. The one on the board also sends the room's sound. */
+export function Camera({ id, server, logo, view: linked }: DeviceProps & { view: CameraView }) {
+  const [view, setView] = useState(linked);
   const key = useLinkKey();
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +36,8 @@ export function Camera({ id, server, logo }: DeviceProps) {
     try {
       const picture = await openLens();
       // Asked for on its own, so saying no to the microphone still leaves a picture.
-      const sound = await navigator.mediaDevices.getUserMedia({ audio: ROOM_SOUND }).catch(() => null);
+      // Only from the board: two microphones in one room sound like an echo.
+      const sound = view === "player" ? null : await navigator.mediaDevices.getUserMedia({ audio: ROOM_SOUND }).catch(() => null);
       setStream(new MediaStream([...picture.getTracks(), ...(sound?.getTracks() ?? [])]));
     } catch (e) {
       const name = e instanceof Error ? e.name : "";
@@ -44,12 +53,21 @@ export function Camera({ id, server, logo }: DeviceProps) {
     }
   }
 
-  if (key === null) return <Message logo={logo} title="Board camera" />;
+  if (key === null) return <Message logo={logo} title={FILMS[view].title} />;
   if (!server) return <Message logo={logo} title="Tournaments are off" body="This Superdarts server has no tournament server set up." />;
   if (!key) return <Message logo={logo} title="Part of the link is missing" body="Scan the QR code on the scoring screen again." />;
   if (!stream) {
     return (
-      <Message logo={logo} title="Board camera" body="Stand the phone where it sees the whole board, on its side. The TV shows what it sees and plays what it hears.">
+      <Message logo={logo} title={FILMS[view].title} body={FILMS[view].body}>
+        <Segmented
+          label="This phone films"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "board", label: "The board" },
+            { value: "player", label: "The player" },
+          ]}
+        />
         <button type="button" disabled={starting} onClick={() => void start()} className="h-16 w-full max-w-xs rounded-2xl bg-double font-display text-2xl font-bold transition active:scale-[0.98] disabled:opacity-50">
           {starting ? "Starting…" : "Start camera"}
         </button>
@@ -61,11 +79,11 @@ export function Camera({ id, server, logo }: DeviceProps) {
       </Message>
     );
   }
-  return <Live id={id} server={server} linkKey={key} logo={logo} stream={stream} />;
+  return <Live view={view} id={id} server={server} linkKey={key} logo={logo} stream={stream} />;
 }
 
-function Live({ id, server, linkKey, logo, stream }: { id: string; server: string; linkKey: string; logo: ReactNode; stream: MediaStream }) {
-  const [conn] = useState(() => new TournamentConnection({ url: server, id, key: linkKey, as: "camera" }));
+function Live({ view: films, id, server, linkKey, logo, stream }: { view: CameraView; id: string; server: string; linkKey: string; logo: ReactNode; stream: MediaStream }) {
+  const [conn] = useState(() => new TournamentConnection({ url: server, id, key: linkKey, as: "camera", view: films }));
   const view = useSyncExternalStore(conn.subscribe, conn.getSnapshot, conn.getSnapshot);
   const sender = useRef<ReturnType<typeof sendCamera> | null>(null);
   const preview = useRef<HTMLVideoElement>(null);
@@ -80,14 +98,14 @@ function Live({ id, server, linkKey, logo, stream }: { id: string; server: strin
 
   useEffect(() => {
     // Listening for TVs before joining, so the first one to ask isn't missed.
-    const s = sendCamera(conn, stream);
+    const s = sendCamera(conn, stream, films);
     sender.current = s;
     const stop = conn.start();
     return () => {
       s.stop();
       stop();
     };
-  }, [conn, stream]);
+  }, [conn, stream, films]);
   useEffect(() => () => stream.getTracks().forEach((track) => track.stop()), [stream]);
 
   useEffect(() => {
@@ -161,7 +179,7 @@ function Live({ id, server, linkKey, logo, stream }: { id: string; server: strin
               ))}
             </div>
           )}
-          <button
+          {films === "board" && <button
             type="button"
             disabled={!hasMic}
             aria-pressed={mic && hasMic}
@@ -173,7 +191,7 @@ function Live({ id, server, linkKey, logo, stream }: { id: string; server: strin
           >
             <MicIcon off={!mic || !hasMic} />
             {!hasMic ? "No microphone" : mic ? "Room sound on" : "Room sound off"}
-          </button>
+          </button>}
           {zoom && (
             <label className="flex w-full items-center gap-3">
               <span className="w-12 font-semibold tabular-nums">{formatZoom(zoom.current)}</span>

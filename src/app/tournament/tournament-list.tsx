@@ -31,7 +31,7 @@ export function TournamentList({ tournaments }: { tournaments: TournamentSummary
             <Link href={scorerPath(t)} prefetch={false} className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 rounded-2xl p-4 hover:bg-felt">
               <span className="truncate text-xl font-semibold">{t.name}</span>
               <span className="text-dim">
-                {FORMAT_LABEL[t.format]}, {t.players} players
+                {FORMAT_LABEL[t.format]}, {t.players} {t.pairs ? "pairs" : "players"}
               </span>
               <span className={`ml-auto font-display text-xl font-semibold ${t.champion ? "text-brass" : ""}`}>
                 {t.champion ? `${t.champion} won` : `${t.played} of ${t.matches} played`}

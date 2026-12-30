@@ -13,6 +13,8 @@ export interface GamePlayer {
   name: string;
   color: string;
   avatarUrl?: string | null;
+  /** Set on a pair, which plays as one side: its two players, in throwing order. */
+  members?: GamePlayer[];
 }
 
 export interface ActiveGame {
