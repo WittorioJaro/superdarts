@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { type WebSocket, WebSocketServer } from "ws";
-import { applyOp, asGame, champion, createTournament } from "../src/lib/tournament/engine";
+import { applyOp, asGame, champion, createTournament, inPairs, isSaveable } from "../src/lib/tournament/engine";
 import { clientMessageSchema, createSchema } from "../src/lib/tournament/schemas";
-import type { DeviceRole, Peer, ServerMessage, Tournament, TournamentKeys, TournamentSummary } from "../src/lib/tournament/types";
+import type { CameraView, DeviceRole, Peer, ServerMessage, Tournament, TournamentKeys, TournamentSummary } from "../src/lib/tournament/types";
 import { Store, type TournamentRecord } from "./store";
 
 /**
@@ -50,7 +50,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
   const broadcast = (id: string, message: ServerMessage) => {
     for (const d of rooms.get(id)?.values() ?? []) send(d.socket, message);
   };
-  const peers = (id: string): Peer[] => [...(rooms.get(id)?.values() ?? [])].map((d) => ({ id: d.id, as: d.as }));
+  const peers = (id: string): Peer[] => [...(rooms.get(id)?.values() ?? [])].map((d) => ({ id: d.id, as: d.as, view: d.view }));
 
   /** Saves first, then tells everyone. Throws if it can't be saved, and then nothing has changed. */
   function commit(record: TournamentRecord, next: Tournament, matchId: string) {
@@ -104,11 +104,11 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
       const match = record.tournament.matches.find((m) => m.id === matchId);
       if (!match) return reply(404, { error: "That match isn't in this tournament." });
       if (req.method === "GET") {
-        const game = match.result && !match.result.walkover ? asGame(record.tournament, match) : null;
+        const game = isSaveable(record.tournament, match) ? asGame(record.tournament, match) : null;
         return game ? reply(200, { ownerId: record.ownerId, game, saved: match.saved }) : reply(409, { error: "That match has nothing to save." });
       }
       if (req.method === "POST") {
-        if (!match.result) return reply(409, { error: "That match isn't over." });
+        if (!isSaveable(record.tournament, match)) return reply(409, { error: "That match has nothing to save." });
         const t = record.tournament;
         if (!match.saved) commit(record, { ...t, rev: t.rev + 1, matches: t.matches.map((m) => (m === match ? { ...m, saved: true } : m)) }, matchId);
         return reply(200, { ok: true });
@@ -159,7 +159,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
     };
     const waiting = setTimeout(() => socket.close(), HELLO_MS);
 
-    function hello(id: string, key: string, as: DeviceRole) {
+    function hello(id: string, key: string, as: DeviceRole, view: CameraView = "board") {
       const record = store.get(id);
       // The scorer's key opens every door; the others only their own.
       if (!record || !(matches(key, record.keys.score) || matches(key, record.keys[as]))) return deny("This link doesn't work any more. Get a new one from the scoring screen.");
@@ -168,7 +168,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
       if (as !== "score" && [...room.values()].filter((d) => d.as !== "score").length >= MAX_DEVICES) return socket.close(1013, "Too many screens");
       clearTimeout(waiting);
       strangers.delete(socket);
-      device = { id: randomUUID(), as, socket };
+      device = { id: randomUUID(), as, view: as === "camera" ? view : undefined, socket };
       tournamentId = id;
       room.set(device.id, device);
       rooms.set(id, room);
@@ -197,7 +197,7 @@ export function createTournamentServer({ dataDir, secret, ice = DEFAULT_ICE }: S
       if (!spend((COST[message.type] ?? 1) - 1)) return socket.close(1008, "Too many messages");
       if (message.type === "ping") return send(socket, { type: "pong" });
       if (message.type === "hello") {
-        if (!device) hello(message.id, message.key, message.as);
+        if (!device) hello(message.id, message.key, message.as, message.view);
         return;
       }
       if (!device) return;
@@ -261,6 +261,7 @@ function summary({ tournament: t, keys }: TournamentRecord): TournamentSummary {
     createdAt: t.createdAt,
     format: t.settings.format,
     players: t.players.length,
+    pairs: inPairs(t),
     played: t.matches.filter((m) => m.result).length,
     matches: t.matches.length,
     champion: champion(t)?.name ?? null,

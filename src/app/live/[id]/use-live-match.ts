@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { hush, say, useCallerSettings, warmCaller } from "@/lib/caller";
 import { GOOD_DARTS, callsFor } from "@/lib/caller-calls";
 import type { GameEvent } from "@/lib/darts/engine";
+import { throwerOf } from "@/lib/darts/sides";
 import type { ActiveGame } from "@/lib/game-store";
 import type { MatchState } from "@/lib/tournament/engine";
 
-type Live = { game: ActiveGame; state: MatchState } | null;
+export type Live = { game: ActiveGame; state: MatchState } | null;
 const callsOf = ({ game, state }: NonNullable<Live>) => callsFor(game.mode, state as never, game.config as never);
 
 /** Calls the match on the board as its darts come in. Only new darts: a screen opened mid-match stays quiet until the next visit. */
@@ -48,6 +49,6 @@ export function useMoment(live: Live): { key: string; event: GameEvent | null; g
   return {
     key: `${id}:${darts}`,
     event: ev && ev.type !== "hit" && ev.type !== "match" ? ev : null,
-    goodDarts: thrower !== undefined && callsOf(live).includes(GOOD_DARTS) ? live.game.players[thrower].name : null,
+    goodDarts: thrower !== undefined && callsOf(live).includes(GOOD_DARTS) ? throwerOf(live.game.players[thrower], live.state, thrower, live.state.turns.length - 1).name : null,
   };
 }

@@ -99,6 +99,12 @@ export function createTournament(
 
 /* -------------------------------------------------------------- Reading */
 
+/** Played in pairs: two partners share a score and take turns to throw. */
+export const inPairs = (t: Pick<Tournament, "players">) => t.players.some((p) => p.members);
+
+/** Whether a match goes into its players' stats. A pair's legs are nobody's own, so those stay in the tournament. */
+export const isSaveable = (t: Tournament, m: TournamentMatch) => !!m.result && !m.result.walkover && !inPairs(t);
+
 export type MatchState = StateMap["x01"] | StateMap["cricket"];
 // Matches are never changed in place, so a match object's state is worked out once.
 const states = new WeakMap<TournamentMatch, MatchState>();

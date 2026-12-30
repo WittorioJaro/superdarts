@@ -1,9 +1,9 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Avatar } from "@/components/ui";
+import { SideAvatar } from "@/components/side";
 import { fmtAvg } from "@/lib/darts/stats";
-import { playerIn, scoreBySlot, slotLabel, standings } from "@/lib/tournament/engine";
+import { inPairs, playerIn, scoreBySlot, slotLabel, standings } from "@/lib/tournament/engine";
 import type { Slot, Tournament, TournamentMatch } from "@/lib/tournament/types";
 
 /** The table and the ladder, on the scoring screen and the TV. */
@@ -20,7 +20,7 @@ export function LeagueTable({ t, big = false }: { t: Tournament; big?: boolean }
         <thead>
           <tr className="border-b border-wire">
             <th className={`${head} text-left`} colSpan={2}>
-              Player
+              {inPairs(t) ? "Pair" : "Player"}
             </th>
             <th className={head}>Played</th>
             <th className={head}>Won</th>
@@ -34,7 +34,7 @@ export function LeagueTable({ t, big = false }: { t: Tournament; big?: boolean }
               <td className={`${cell} w-0 text-dim`}>{i + 1}</td>
               <td className={`${cell} text-left font-sans`}>
                 <span className="flex items-center gap-3">
-                  <Avatar name={r.player.name} color={r.player.color} url={r.player.avatarUrl} size={big ? 36 : 28} />
+                  <SideAvatar player={r.player} size={big ? 36 : 28} />
                   <span className="truncate">{r.player.name}</span>
                 </span>
               </td>

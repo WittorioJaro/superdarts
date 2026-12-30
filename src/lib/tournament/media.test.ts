@@ -132,7 +132,7 @@ it("shrugs off nonsense from another device", () => {
   const camera = line([TV]);
   sendCamera(camera.conn, stream);
   const tv = line([{ id: "cam", as: "camera" }]);
-  const stop = watchCamera(tv.conn, () => {});
+  const stop = watchCamera(tv.conn, "board", () => {});
   for (const junk of [null, undefined, 7, "want", {}]) {
     expect(() => camera.hear("tv", junk)).not.toThrow();
     expect(() => tv.hear("cam", junk)).not.toThrow();
@@ -142,11 +142,20 @@ it("shrugs off nonsense from another device", () => {
 
 it("asks again when no picture comes", async () => {
   const l = line([{ id: "cam", as: "camera" }]);
-  const stop = watchCamera(l.conn, () => {});
+  const stop = watchCamera(l.conn, "board", () => {});
   await vi.advanceTimersByTimeAsync(12_000);
   const wants = l.sent.filter((s) => s.data.kind === "want");
   expect(wants).toHaveLength(2);
   expect(wants[0].data.sid).not.toBe(wants[1].data.sid);
   expect(FakePc.all[0].connectionState).toBe("closed");
   stop();
+});
+
+it("asks each camera for its own picture, and takes one that doesn't say for the board", async () => {
+  const l = line([{ id: "old", as: "camera" }, { id: "face", as: "camera", view: "player" }]);
+  const stops = [watchCamera(l.conn, "board", () => {}), watchCamera(l.conn, "player", () => {})];
+  expect(l.sent.map((s) => s.to)).toEqual(["old", "face"]);
+  l.now({ peers: [{ id: "old", as: "camera" }, { id: "face", as: "camera", view: "player" }, { id: "face2", as: "camera", view: "player" }] });
+  expect(l.sent.map((s) => s.to)).toEqual(["old", "face", "face2"]);
+  stops.forEach((stop) => stop());
 });

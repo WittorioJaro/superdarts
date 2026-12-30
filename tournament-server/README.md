@@ -5,12 +5,13 @@ The live half of tournament mode. It runs on your own machine, so an evening of 
 ```
 scoring iPad ──┐                      ┌── TV computer
                ├── WebSocket, scores ─┤
-board phone ───┘   (this server)      │
+camera phones ─┘   (this server)      │
       └────── picture and room sound ─┘   WebRTC, straight from phone to TV
 ```
 
 - **Scores** go through this server. It saves every dart to disk before it answers, so a restart mid-match carries on from the last dart. Darts scored while it's unreachable wait on the iPad.
-- **Video** never touches it. The server introduces the phone to the TV and the picture goes straight between them; on one Wi-Fi it doesn't leave the building.
+- **Video** never touches it. The server introduces each phone to the TV and the picture goes straight between them; on one Wi-Fi it doesn't leave the building. There can be two: one on the board, which also sends the room's sound, and one on the player.
+- **Pairs** share a score and take turns, three darts each: A1, B1, A2, B2, and on through the match. Their matches count in the tournament but not in anyone's personal stats.
 - **The caller** plays on the TV itself, from the same clips as the rest of the app.
 - The app itself is used for loading pages, creating a tournament, and saving each finished match to the players' stats.
 
@@ -50,6 +51,14 @@ Most home networks still let them find each other. Some, such as many mobile and
 
 ```
 ICE_SERVERS=[{"urls":"stun:stun.cloudflare.com:3478"},{"urls":"turn:turn.example.com:3478","username":"…","credential":"…"}]
+```
+
+## Updating
+
+Update this server before the app: an older one doesn't know about pairs or a second camera.
+
+```bash
+git pull && docker compose up -d --build
 ```
 
 ## Develop

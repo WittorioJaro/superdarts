@@ -16,6 +16,7 @@ import { isCheckoutPossible } from "@/lib/darts/checkout";
 import { type Dart, visitTotal } from "@/lib/darts/board";
 import type { GameEvent } from "@/lib/darts/engine";
 import { gameDetail, gameTitle } from "@/lib/darts/labels";
+import { shortName } from "@/lib/darts/sides";
 import { type AnyState, type ConfigMap, type StateMap, replay } from "@/lib/darts/modes";
 import { CRICKET_NUMBERS } from "@/lib/darts/modes/cricket";
 import { type X01Config, doubleTarget, liveRemaining, visitTotalNeeds } from "@/lib/darts/modes/x01";
@@ -504,7 +505,8 @@ function freshConfig(game: ActiveGame) {
 }
 
 export function Flash({ event, game }: { event: GameEvent; game: ActiveGame }) {
-  const name = game.players[event.player]?.name.split(" ")[0] ?? "";
+  const side = game.players[event.player];
+  const name = side ? shortName(side) : "";
   const content: Record<GameEvent["type"], { text: string; tone: string } | null> = {
     max: { text: game.mode === "shanghai" ? "Shanghai!" : game.mode === "cricket" ? "9 marks" : "180", tone: "text-brass" },
     bust: { text: "Bust", tone: "text-double" },
@@ -519,7 +521,7 @@ export function Flash({ event, game }: { event: GameEvent; game: ActiveGame }) {
   return (
     <div aria-live="assertive" className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
       <span
-        className={`animate-pop rounded-[2.5rem] bg-ink/85 px-12 py-6 font-display text-[clamp(5rem,16vw,12rem)] leading-none font-extrabold tracking-tight shadow-2xl backdrop-blur ${c.tone}`}
+        className={`max-w-[95vw] animate-pop rounded-[2.5rem] bg-ink/85 px-12 py-6 text-center text-balance font-display text-[clamp(5rem,16vw,12rem)] leading-none font-extrabold tracking-tight shadow-2xl backdrop-blur ${c.tone}`}
       >
         {c.text}
       </span>

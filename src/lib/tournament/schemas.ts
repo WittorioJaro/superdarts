@@ -25,15 +25,18 @@ export const MAX_LEAGUE_PLAYERS = 16;
 const uniqueIds = (ids: string[]) => new Set(ids).size === ids.length;
 export const playerIdsSchema = z.array(z.uuid()).min(2).max(MAX_PLAYERS).refine(uniqueIds, "A player was listed twice.");
 
+const player = z.object({ id: z.uuid(), name: z.string().min(1), color: z.string(), avatarUrl: z.string().nullish() });
+
 export const createSchema = z
   .object({
     ownerId: z.uuid(),
     name: nameSchema,
     players: z
-      .array(z.object({ id: z.uuid(), name: z.string().min(1), color: z.string(), avatarUrl: z.string().nullish() }))
+      .array(player.extend({ members: z.array(player).length(2).optional() }))
       .min(2)
       .max(MAX_PLAYERS)
-      .refine((ps) => uniqueIds(ps.map((p) => p.id)), "A player was listed twice."),
+      .refine((ps) => uniqueIds(ps.map((p) => p.id)) && uniqueIds(ps.flatMap((p) => p.members ?? [p]).map((p) => p.id)), "A player was listed twice.")
+      .refine((ps) => ps.every((p) => !p.members === !ps[0].members), "Pairs only play against pairs."),
     settings: settingsSchema,
   })
   .refine((c) => c.settings.format === "knockout" || c.players.length <= MAX_LEAGUE_PLAYERS, `A league takes up to ${MAX_LEAGUE_PLAYERS} players.`);
@@ -54,8 +57,9 @@ export const opSchema = z.discriminatedUnion("type", [
 ]);
 
 const role = z.enum(["score", "camera", "tv"]);
+export const cameraViewSchema = z.enum(["board", "player"]);
 export const clientMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("hello"), id: z.string().max(64), key: z.string().max(128), as: role }),
+  z.object({ type: z.literal("hello"), id: z.string().max(64), key: z.string().max(128), as: role, view: cameraViewSchema.optional() }),
   z.object({ type: z.literal("op"), n: z.number().int(), op: opSchema }),
   z.object({ type: z.literal("signal"), to: z.string().max(64), data: z.unknown() }),
   z.object({ type: z.literal("sync") }),

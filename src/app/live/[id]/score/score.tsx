@@ -8,7 +8,8 @@ import { Summary } from "@/app/play/summary";
 import { CallerButton } from "@/components/caller-settings";
 import { GoodDarts } from "@/components/good-darts";
 import { Pad, TotalPad } from "@/components/pad";
-import { Avatar, Sheet } from "@/components/ui";
+import { SideAvatar } from "@/components/side";
+import { Sheet } from "@/components/ui";
 import { type Dart, visitTotal } from "@/lib/darts/board";
 import { isCheckoutPossible } from "@/lib/darts/checkout";
 import { gameDetail, gameTitle } from "@/lib/darts/labels";
@@ -16,7 +17,7 @@ import type { StateMap } from "@/lib/darts/modes";
 import { type X01Config, visitTotalNeeds } from "@/lib/darts/modes/x01";
 import { gameStore } from "@/lib/game-store";
 import type { ConnectionView, TournamentConnection } from "@/lib/tournament/connection";
-import { activeMatch, asGame, champion, isReady, matchState, playerIn, upNext } from "@/lib/tournament/engine";
+import { activeMatch, asGame, champion, inPairs, isReady, isSaveable, matchState, playerIn, upNext } from "@/lib/tournament/engine";
 import type { Tournament, TournamentMatch } from "@/lib/tournament/types";
 import { useWakeLock } from "@/lib/use-wake-lock";
 import { Device, type DeviceProps, Reconnecting } from "../device";
@@ -80,7 +81,7 @@ function useSaves(view: View, key: string): string | null {
   const [refused, setRefused] = useState<string[]>([]);
   const t = view.tournament;
   const ready = view.connected && view.pending === 0;
-  const waiting = ready ? t.matches.find((m) => m.result && !m.result.walkover && !m.saved && !refused.includes(m.id))?.id : undefined;
+  const waiting = ready ? t.matches.find((m) => isSaveable(t, m) && !m.saved && !refused.includes(m.id))?.id : undefined;
   useEffect(() => {
     if (!waiting) return;
     let gone = false;
@@ -156,7 +157,7 @@ function Lobby({ conn, view, devices, problem }: Props & { devices: React.ReactN
               {gameTitle(match.game.mode, match.game.config as never)}. {gameDetail(match.game.mode, match.game.config as never)}
             </span>
           </div>
-          <p className="text-lg text-dim">Throw for the bull, then tap whoever starts.</p>
+          <p className="text-lg text-dim">{inPairs(t) ? "Throw for the bull, then tap the pair that starts. Partners take turns, three darts each." : "Throw for the bull, then tap whoever starts."}</p>
           <div className="grid gap-3 sm:grid-cols-2">
             {([0, 1] as const).map((slot) => {
               const p = playerIn(t, match.slots[slot])!;
@@ -167,10 +168,10 @@ function Lobby({ conn, view, devices, problem }: Props & { devices: React.ReactN
                   onClick={() => conn.do({ type: "start", matchId: match.id, first: slot })}
                   className="flex min-h-28 items-center gap-4 rounded-3xl bg-ink/50 p-5 text-left transition hover:bg-ink active:scale-[0.98]"
                 >
-                  <Avatar name={p.name} color={p.color} url={p.avatarUrl} size={56} />
+                  <SideAvatar player={p} size={56} />
                   <span className="min-w-0">
                     <span className="block truncate font-display text-4xl font-bold">{p.name}</span>
-                    <span className="text-brass">Throws first</span>
+                    <span className="text-brass">{p.members ? `Throw first, ${p.members[0].name.split(" ")[0]} to start` : "Throws first"}</span>
                   </span>
                 </button>
               );
@@ -219,7 +220,7 @@ function Walkover({ t, match, conn, onDone }: { t: Tournament; match: Tournament
   return (
     <div className="flex flex-col gap-3">
       <h2 className="font-display text-3xl font-bold">Who goes through?</h2>
-      <p className="mb-2 text-dim">The other player gives the match away. It counts in the tournament but not in anyone&apos;s stats.</p>
+      <p className="mb-2 text-dim">The other {inPairs(t) ? "pair" : "player"} gives the match away. It counts in the tournament but not in anyone&apos;s stats.</p>
       {([0, 1] as const).map((winner) => (
         <button
           key={winner}
@@ -359,7 +360,7 @@ function Match({
           </button>
           {([0, 1] as const).map((winner) => (
             <button key={winner} type="button" onClick={() => conn.do({ type: "walkover", matchId: match.id, winner })} className={`${big} border-2 border-double text-double`}>
-              {playerIn(t, match.slots[winner])?.name} wins, the other gave up
+              {playerIn(t, match.slots[winner])?.name} {inPairs(t) ? "win" : "wins"}, the other{inPairs(t) ? "s" : ""} gave up
             </button>
           ))}
           <button type="button" onClick={() => setMenu(false)} className={`${big} text-dim`}>

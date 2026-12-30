@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type Dart, visitTotal } from "../darts/board";
-import { CONFLICT, applyOp, asGame, bracketOrder, champion, createTournament, playerIn, roundRobin, scoreBySlot, slotLabel, standings, upNext } from "./engine";
+import { pairName, throwerOf } from "../darts/sides";
+import { CONFLICT, applyOp, asGame, bracketOrder, champion, createTournament, isSaveable, matchState, playerIn, roundRobin, scoreBySlot, slotLabel, standings, upNext } from "./engine";
 import type { Tournament, TournamentOp, TournamentSettings } from "./types";
 
 const SETTINGS: TournamentSettings = {
@@ -179,5 +180,72 @@ describe("changes", () => {
     const t = run(started(), { type: "throw", matchId: "m1", seq: 0, dart: { s: 20, m: 1 } }, { type: "walkover", matchId: "m1", winner: 1 });
     expect(t.activeId).toBeNull();
     expect(t.matches[0]).toMatchObject({ darts: [], result: { winner: 1, walkover: true } });
+  });
+});
+
+describe("pairs", () => {
+  const [a, b, c, d] = people(4);
+  const pair = (id: string, ...members: typeof a[]) => ({ id, name: pairName(members), color: "#fff", members });
+  const begin = (legs = 1) => {
+    let id = 0;
+    const game = { mode: "x01" as const, config: { startScore: 101, out: "single" as const, legs, sets: 1 } };
+    const t = createTournament({ id: "t", name: "T", players: [pair("x", a, b), pair("y", c, d)], settings: { ...SETTINGS, game } }, () => `m${++id}`);
+    return run(t, { type: "start", matchId: "m1", first: 0 });
+  };
+  const visits = (t: Tournament, ...totals: number[]) =>
+    run(t, ...totals.map((n, i) => ({ type: "throw", matchId: "m1", seq: t.matches[0].darts.length + i, dart: T(n, i) }) as const));
+  const throwers = (t: Tournament) => {
+    const state = matchState(t.matches[0]);
+    const sides = asGame(t, t.matches[0])!.players;
+    return state.turns.map((turn, i) => throwerOf(sides[turn.player], state, turn.player, i).name);
+  };
+
+  it("share a score and take turns, a visit each", () => {
+    const t = visits(begin(), 26, 0, 26, 0);
+    expect(throwers(t)).toEqual(["P1", "P3", "P2", "P4"]);
+    const state = matchState(t.matches[0]);
+    expect((state as { remaining: number[] }).remaining).toEqual([49, 101]);
+    const sides = asGame(t, t.matches[0])!.players;
+    expect(sides.map((p, i) => throwerOf(p, state, i).name)).toEqual(["P1", "P3"]);
+  });
+
+  it("keep their order into the next leg, whoever won the last", () => {
+    // P1 finishes the first leg, so P2 is next for the pair, after P3's side opens.
+    expect(throwers(visits(begin(2), 60, 0, 41, 0, 0))).toEqual(["P1", "P3", "P2", "P4", "P1"]);
+  });
+
+  it("knows who's at the oche in the middle of a visit", () => {
+    const t = run(visits(begin(), 26, 0), { type: "throw", matchId: "m1", seq: 2, dart: { s: 20, m: 1 } });
+    const state = matchState(t.matches[0]);
+    expect(throwerOf(asGame(t, t.matches[0])!.players[0], state, 0).name).toBe("P2");
+  });
+
+  it("don't lose their place to a bust or an undo", () => {
+    // P1 busts; it still counts as their visit.
+    const t = visits(begin(), 180, 0, 26);
+    expect(throwers(t)).toEqual(["P1", "P3", "P2"]);
+    const back = run(t, { type: "undo", matchId: "m1", seq: 2 });
+    expect(throwerOf(asGame(back, back.matches[0])!.players[0], matchState(back.matches[0]), 0).name).toBe("P2");
+  });
+
+  it("take turns in cricket too, across legs", () => {
+    let id = 0;
+    const game = { mode: "cricket" as const, config: { variant: "standard" as const, legs: 2 } };
+    let t = createTournament({ id: "t", name: "T", players: [pair("x", a, b), pair("y", c, d)], settings: { ...SETTINGS, game } }, () => `m${++id}`);
+    t = run(t, { type: "start", matchId: "m1", first: 0 });
+    const miss = [0, 0, 0].map(() => ({ s: 0, m: 0 }) as Dart);
+    const treble = (...ns: number[]) => ns.map((s) => ({ s, m: 3 }) as Dart);
+    const darts = [...treble(20, 19, 18), ...miss, ...treble(17, 16, 15), ...miss, { s: 25, m: 2 } as Dart, { s: 25, m: 1 } as Dart, ...miss, ...miss];
+    t = run(t, ...darts.map((dart, seq) => ({ type: "throw", matchId: "m1", seq, dart }) as const));
+    // P1 closes the bull in their second visit; the other pair opens the next leg.
+    expect(throwers(t)).toEqual(["P1", "P3", "P2", "P4", "P1", "P3", "P2"]);
+  });
+
+  it("win and lose together, and stay out of personal stats", () => {
+    const t = run(visits(begin(), 60, 0, 41), { type: "confirm", matchId: "m1" });
+    expect(champion(t)?.name).toBe("P1 & P2");
+    expect(isSaveable(t, t.matches[0])).toBe(false);
+    const singles = play(make(2), "m1", 0);
+    expect(isSaveable(singles, singles.matches[0])).toBe(true);
   });
 });
